@@ -104,11 +104,11 @@ export function isMixedMerchantPayee(payee: string): boolean {
 // (regex sur payee normalisé) → catégorie. Ordre = priorité.
 const RULES: ReadonlyArray<readonly [RegExp, RuleCategory]> = [
     // — Revenus —
-    [/\b(PAIE|PAYROLL|SALAIRE)\b|SERVICE DE PAIE/, 'Salaire'],
+    [/\b(PAIE|PAIES|PAYROLL|PAYCHECK|SALAIRE|SALAIRES|REMUNERATION)\b|SERVICE DE PAIE|DEPOT DE PAIE|VIREMENT DE PAIE|VIREMENT DIRECT|\b(ADP|CERIDIAN|DAYFORCE|NETHRIS|PAYWORKS|WAGEPOINT|HUMI|GUSTO|DEEL|RISE PEOPLE)\b|DESJARDINS EMPLOYEUR/, 'Salaire'],
     // « INTERET SUR/INTEREST ON » (formes réelles des relevés : « Intérêt sur ET », « Interest
     // on TS ») — jamais le mot NU : « FRAIS DE PROVISION INTERET » est une CHARGE, pas un revenu
     // (finding panel ; les intérêts facturés carte = « FRAIS DE CRÉDIT » → Frais bancaires).
-    [/RISTOURNE|INTERET SUR|INTEREST ON|CREDIT REMISES|DEPOT DIRECT|TRANSFERT DE FONDS RECU|ALLOCATION FAMILLE|ALLOCATION CANADIENNE|CANADA CHILD|RETRAITE QUEBEC|CREDIT TPS|CREDIT SOLIDARITE|DIVIDENDE/, 'Revenus divers'],
+    [/RISTOURNE|INTERET SUR|INTEREST ON|CREDIT REMISES|DEPOT DIRECT|DIRECT DEPOSIT|TRANSFERT DE FONDS RECU|ALLOCATION FAMILLE|ALLOCATION CANADIENNE|CANADA CHILD|RETRAITE QUEBEC|CREDIT TPS|CREDIT TVQ|CREDIT SOLIDARITE|REMBOURSEMENT IMPOT|DIVIDENDE/, 'Revenus divers'],
     // [TX-INTERAC-REMBOURSEMENT] Interac REÇU → « Remboursement » (crédit qui vient en déduction du
     // poste, `isCreditBack`), plus « Revenus divers » : classé revenu, un remboursement de dépense
     // partagée gonflait le revenu affiché ET laissait la dépense comptée en entier (double
@@ -198,8 +198,8 @@ const EXTERNAL_CATEGORY_HINTS: ReadonlyArray<readonly [RegExp, RuleCategory]> = 
     [/^(INSURANCE|ASSURANCE)/, 'Assurances'],
     [/^(BANK FEE|FEE|SERVICE CHARGE|INTEREST CHARGE|FRAIS)/, 'Frais bancaires'],
     [/^(TAX|GOVERNMENT|IMPOT)/, 'Impôts'],
-    [/^(PAYROLL|SALARY|PAYCHECK|WAGES|SALAIRE)/, 'Salaire'],
-    [/^(INCOME|INTEREST|DIVIDEND|CASHBACK|REWARD|REVENU)/, 'Revenus divers'],
+    [/\b(PAYROLL|SALARY|PAYCHECK|WAGES|SALAIRE|PAIE|EMPLOYMENT INCOME)\b/, 'Salaire'],
+    [/\b(INCOME|INTEREST|DIVIDEND|CASHBACK|REWARD|REVENU|DIRECT DEPOSIT|DEPOT DIRECT)\b/, 'Revenus divers'],
     [/^(REFUND|REIMBURSEMENT|RETURN|REMBOURSEMENT)/, 'Remboursement'],
     [/^(TRANSFER|CREDIT CARD PAYMENT|PAYMENT|VIREMENT|TRANSFERT)/, 'Transfert'],
 ];

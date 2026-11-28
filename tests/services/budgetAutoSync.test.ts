@@ -3,8 +3,10 @@ import {
     computeBudgetSyncPatch,
     findDriftedManualItems,
     realignItemsToRealAverage,
+    findUnclassifiedPositiveDeposits,
+    reclassifyDepositsAsIncome,
 } from '../../services/budgetAutoSync';
-import type { BudgetCategory, Transaction } from '../../types';
+import type { BudgetCategory, CategorizationRule, Transaction } from '../../types';
 
 const REF = new Date(2026, 8, 15);
 
@@ -66,5 +68,51 @@ describe('budgetAutoSync', () => {
         expect(resto?.frequency).toBe('Monthly');
         expect(resto?.autoTarget).toBe(true);
         expect(updated.find((i) => i.id === 'b2')?.autoTarget).toBe(false);
+    });
+
+    it('détecte les dépôts positifs non classés (période puis historique) et les reclasse avec règle sans doublon', () => {
+        const transactions: Transaction[] = [
+            { id: 1, date: '2026-08-15', payee: 'ACME CORP DEPOT', amount: 2600, category: 'Non catégorisé', status: 'processed' },
+            { id: 2, date: '2026-08-29', payee: 'ACME CORP DEPOT', amount: 2600, category: 'Uncategorized', status: 'processed' },
+            { id: 3, date: '2026-09-02', payee: 'Interac de Alex', amount: 300, category: 'Remboursement', status: 'processed' },
+            { id: 4, date: '2026-09-05', payee: 'Virement interne', amount: 1000, category: 'Non catégorisé', status: 'processed', isTransfer: true },
+        ] as unknown as Transaction[];
+
+        // Période septembre vide -> repli sur l'historique (août)
+        const historyFound = findUnclassifiedPositiveDeposits(transactions, { startStr: '2026-09-01', endStr: '2026-09-30' });
+        expect(historyFound.scope).toBe('history');
+        expect(historyFound.totalAmount).toBe(5200);
+        expect(historyFound.groups).toHaveLength(1);
+        expect(historyFound.groups[0].count).toBe(2);
+
+        // Période août couverte -> scope 'period'
+        const periodFound = findUnclassifiedPositiveDeposits(transactions, { startStr: '2026-08-01', endStr: '2026-08-31' });
+        expect(periodFound.scope).toBe('period');
+        expect(periodFound.totalAmount).toBe(5200);
+
+        const existingRules: CategorizationRule[] = [];
+        const r1 = reclassifyDepositsAsIncome(
+            transactions,
+            existingRules,
+            periodFound.groups[0].payeeKey,
+            periodFound.groups[0].payeeLabel,
+            'Salaire',
+        );
+        expect(r1.updatedCount).toBe(2);
+        expect(r1.ruleAdded).toBe(true);
+        expect(r1.categorizationRules).toHaveLength(1);
+        expect(r1.transactions[0].category).toBe('Salaire');
+        expect(r1.transactions[0].status).toBe('manual');
+        expect(r1.transactions[0].isVerified).toBe(true);
+
+        // Ajout d'un autre dépôt du même payeur -> la règle existante n'est pas dupliquée
+        const moreTx: Transaction[] = [
+            ...r1.transactions,
+            { id: 5, date: '2026-09-12', payee: 'ACME CORP DEPOT', amount: 2600, category: 'Non catégorisé', status: 'processed' } as unknown as Transaction,
+        ];
+        const r2 = reclassifyDepositsAsIncome(moreTx, r1.categorizationRules, 'acme corp depot', 'ACME CORP DEPOT', 'Salaire');
+        expect(r2.updatedCount).toBe(1);
+        expect(r2.ruleAdded).toBe(false);
+        expect(r2.categorizationRules).toHaveLength(1);
     });
 });

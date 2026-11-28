@@ -206,6 +206,19 @@ describe('extensions QC/CA, marchands mixtes et indices Fintable', () => {
         expect(mapExternalCategoryHint('Autre')).toBeNull();
     });
 
+    it('couvre les fournisseurs de paie, dépôts directs et indices externes de revenus', () => {
+        expect(ruleCategorize('ADP PAYROLL SERVICES')).toBe('Salaire');
+        expect(ruleCategorize('DAYFORCE PAIE INC.')).toBe('Salaire');
+        expect(ruleCategorize('NETHRIS SERVICE DE PAIE')).toBe('Salaire');
+        expect(ruleCategorize('VIREMENT DIRECT EMPLOYEUR')).toBe('Salaire');
+        expect(ruleCategorize('DIRECT DEPOSIT ACME')).toBe('Revenus divers');
+        expect(ruleCategorize('FRAIS DE PROVISION INTERET')).toBeNull();
+        expect(mapExternalCategoryHint('Direct Deposit')).toBe('Revenus divers');
+        expect(mapExternalCategoryHint('Other Income')).toBe('Revenus divers');
+        expect(mapExternalCategoryHint('Employment Income')).toBe('Salaire');
+        expect(mapExternalCategoryHint('Income - Salary')).toBe('Salaire');
+    });
+
     it('isMixedMerchantPayee et isUncategorizedCategory couvrent les statuts attendus', () => {
         expect(isMixedMerchantPayee('COSTCO WHOLESALE')).toBe(true);
         expect(isMixedMerchantPayee('AMZN MKTP CA*1234')).toBe(true);

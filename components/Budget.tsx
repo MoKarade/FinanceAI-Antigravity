@@ -16,7 +16,7 @@ import { Badge } from './ui/Badge';
 import { formatCAD, formatSigned, formatNumber } from '../utils/format';
 import { computeBudgetParity, matchTransactionToCategory, computeActualByOwner, isSavingsNature, type OrphanCategory } from '../utils/budget';
 import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, historicalMonthlyAverage } from '../utils/budgetSync';
-import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage } from '../services/budgetAutoSync';
+import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome } from '../services/budgetAutoSync';
 import { maybeRunDailyFintableSync } from '../services/fintable/autoSync';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
 import { isTransferOrVirement, isCategoryHorsComparaison } from '../utils/spendRules';
@@ -509,6 +509,40 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [transactions, timeView, customStart, customEnd, periodOffset]);
     const totalActualIncomeDisplay = incomeBreakdown.total;
+    const declaredNetDisplay = usersIncome.reduce((s, u) => s + (u.netSalary || 0), 0) * getMultiplier();
+
+    const unclassifiedDeposits = useMemo(() => {
+        const { startStr, endStr } = getDateRangeStrings();
+        return findUnclassifiedPositiveDeposits(transactions, { startStr, endStr });
+    // getDateRangeStrings dépend de timeView, customStart, customEnd, periodOffset et now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transactions, timeView, customStart, customEnd, periodOffset, now]);
+
+    const incomeNote = useMemo(() => {
+        if (totalActualIncomeDisplay > 0) {
+            return incomeBreakdown.other > 0
+                ? <>Salaire <PrivateAmount>{formatCAD(incomeBreakdown.salary)}</PrivateAmount> · Divers <PrivateAmount>{formatCAD(incomeBreakdown.other)}</PrivateAmount></>
+                : undefined;
+        }
+        if (unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.totalAmount > 0) {
+            return <><PrivateAmount>{formatCAD(unclassifiedDeposits.totalAmount)}</PrivateAmount> d&apos;entrées non classées</>;
+        }
+        if (pastAverages.incomeAvg > 0) {
+            return <>Aucune paie reçue sur cette période</>;
+        }
+        if (declaredNetDisplay > 0) {
+            return <>Aucune paie classée · Profil : <PrivateAmount>{formatCAD(declaredNetDisplay)}</PrivateAmount></>;
+        }
+        return undefined;
+    }, [
+        totalActualIncomeDisplay,
+        incomeBreakdown.other,
+        incomeBreakdown.salary,
+        unclassifiedDeposits.scope,
+        unclassifiedDeposits.totalAmount,
+        pastAverages.incomeAvg,
+        declaredNetDisplay,
+    ]);
 
 
     // --- 2. GROUPING LOGIC ---
@@ -928,6 +962,31 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         showToast(`${itemsWithoutTransactions.length} poste(s) sans transaction retiré(s).`, 'success');
     };
 
+    const handleReclassifyDepositGroup = (
+        payeeKey: string,
+        payeeLabel: string,
+        targetCategory: 'Salaire' | 'Revenus divers',
+    ) => {
+        const existingRules = useFinanceStore.getState().categorizationRules ?? [];
+        const res = reclassifyDepositsAsIncome(
+            transactions,
+            existingRules,
+            payeeKey,
+            payeeLabel,
+            targetCategory,
+        );
+        if (res.updatedCount === 0) return;
+        setAppState({
+            transactions: res.transactions,
+            categorizationRules: res.categorizationRules,
+        });
+        /* NOMBRE-NON-MONETAIRE : nombre de transactions classées en revenu */
+        showToast(
+            `${res.updatedCount} transaction(s) classée(s) en « ${targetCategory} »${res.ruleAdded ? ' et règle mémorisée.' : '.'}`,
+            'success',
+        );
+    };
+
     const lastSyncHeure =
         fintableSyncReport?.error === null && fintableSyncReport.at
             ? new Date(fintableSyncReport.at).toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' })
@@ -984,8 +1043,8 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                     objectif={incomeObjectifDisplay}
                     titrePrevu="Moyenne des revenus des mois complets passés"
                     // [BUDGET-INCOME-REAL] Ventilation demandée par Marc : salaire (paie) vs revenus divers,
-                    // depuis les vraies transactions de la période — montrée seulement s'il y a des divers.
-                    note={incomeBreakdown.other > 0 ? <>Salaire <PrivateAmount>{formatCAD(incomeBreakdown.salary)}</PrivateAmount> · Divers <PrivateAmount>{formatCAD(incomeBreakdown.other)}</PrivateAmount></> : undefined}
+                    // depuis les vraies transactions de la période, ou explication/repli honnête si 0 $.
+                    note={incomeNote}
                     barre="succes"
                 />
                 <DualKPIStat
@@ -1030,6 +1089,72 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                     barre="neutre"
                 />
             </div>
+
+            {/* Rattrapage en 1 clic quand des dépôts positifs non classés expliquent un revenu à 0 $ */}
+            {unclassifiedDeposits.groups.length > 0 && (totalActualIncomeDisplay === 0 || (pastAverages.incomeAvg === 0 && unclassifiedDeposits.scope === 'history')) && (
+                <section
+                    aria-label="Revenus à classer"
+                    className="rounded-2xl border border-alerte-texte/35 bg-alerte-fond/40 p-3.5 sm:p-4 flex flex-col gap-3"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                            <h2 className="text-body font-semibold text-alerte-texte">
+                                {/* NOMBRE-NON-MONETAIRE : nombre d'entrées bancaires non classées */}
+                                {unclassifiedDeposits.scope === 'period'
+                                    ? `${unclassifiedDeposits.totalCount} dépôt${unclassifiedDeposits.totalCount > 1 ? 's' : ''} non classé${unclassifiedDeposits.totalCount > 1 ? 's' : ''} sur cette période`
+                                    : `${unclassifiedDeposits.totalCount} dépôt${unclassifiedDeposits.totalCount > 1 ? 's' : ''} non classé${unclassifiedDeposits.totalCount > 1 ? 's' : ''} dans l’historique`}
+                            </h2>
+                            <p className="text-meta text-ink-300 mt-0.5">
+                                Total détecté : <PrivateAmount className="font-mono font-semibold text-ink-100">{formatCAD(unclassifiedDeposits.totalAmount)}</PrivateAmount>. Classe ta paie en 1 clic pour corriger tes revenus et mémoriser la règle.
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => navigateWithFocus(TabEnum.TRANSACTIONS)}
+                            className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-surface hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring shrink-0"
+                        >
+                            Voir dans Transactions
+                        </button>
+                    </div>
+                    <ul className="flex flex-col gap-2">
+                        {unclassifiedDeposits.groups.map((g) => (
+                            <li
+                                key={g.payeeKey || g.payeeLabel}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bordure bg-surface px-3 py-2"
+                            >
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <PrivateText quoi="marchand" className="text-body font-medium text-ink-100 break-words">
+                                            {g.payeeLabel}
+                                        </PrivateText>
+                                        <span className="text-tiny text-ink-400 font-mono">
+                                            {/* NOMBRE-NON-MONETAIRE : nombre d'occurrences d'un payeur */}
+                                            {g.count > 1 ? `(${g.count}×) · ` : ''}
+                                            <PrivateAmount className="font-semibold text-ink-100">{formatCAD(g.total)}</PrivateAmount>
+                                        </span>
+                                    </div>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Salaire')}
+                                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
+                                    >
+                                        Salaire
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Revenus divers')}
+                                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
+                                    >
+                                        Revenus divers
+                                    </button>
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            )}
 
             {/* Graphique Recharts Dépenses mensuelles vs Budget cible (santé budgétaire) */}
             <MonthlySpendingVsBudgetChart
@@ -1189,20 +1314,41 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                                 />
                             </div>
                         )}
-                        <dl className="gf-quote-strip grid grid-cols-2 text-tiny">
-                            <div className="gf-quote-cell col-span-2 flex-row justify-between items-center bg-surface-douce px-3 py-2">
-                                <dt className="text-ink-200 font-medium">Revenus bruts <span className="sr-only">(salaire{coupleAnalysis.isSolo ? '' : 's'} déclaré{coupleAnalysis.isSolo ? '' : 's'})</span></dt>
-                                <dd><PrivateAmount className="font-mono text-body font-bold text-ink-50">{formatCAD(fiscalBreakdown.grossDisplay)}</PrivateAmount></dd>
+                        {fiscalBreakdown.grossDisplay === 0 && declaredNetDisplay > 0 ? (
+                            <div className="flex flex-col gap-2.5">
+                                <dl className="gf-quote-strip grid grid-cols-1 text-tiny">
+                                    <div className="gf-quote-cell flex-row justify-between items-center bg-surface-douce px-3 py-2 font-semibold">
+                                        <dt className="text-ink-200 font-medium">Revenu net déclaré</dt>
+                                        <dd><PrivateAmount className="font-mono text-body font-bold text-succes-texte">{formatCAD(declaredNetDisplay)}</PrivateAmount></dd>
+                                    </div>
+                                </dl>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-ink-400">
+                                    <span>Salaire brut manquant pour ventiler les impôts.</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => navigateWithFocus(TabEnum.PROFILE, 'profile-user0-grossSalary')}
+                                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-100 focus-ring shrink-0"
+                                    >
+                                        Compléter le brut au Profil
+                                    </button>
+                                </div>
                             </div>
-                            <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">Impôt fédéral</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.fedTaxDisplay)}`}</PrivateAmount></dd></div>
-                            <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">Impôt Québec</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.qcTaxDisplay)}`}</PrivateAmount></dd></div>
-                            <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">RRQ</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.rrqDisplay)}`}</PrivateAmount></dd></div>
-                            <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">AE + RQAP</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.aeRqapDisplay)}`}</PrivateAmount></dd></div>
-                            <div className="gf-quote-cell col-span-2 flex-row justify-between items-center bg-fond px-3 py-2 font-semibold">
-                                <dt className="text-ink-50">Revenu net disponible</dt>
-                                <dd><PrivateAmount className="font-mono text-body font-bold text-success-400">{formatCAD(fiscalBreakdown.netDisplay)}</PrivateAmount></dd>
-                            </div>
-                        </dl>
+                        ) : (
+                            <dl className="gf-quote-strip grid grid-cols-2 text-tiny">
+                                <div className="gf-quote-cell col-span-2 flex-row justify-between items-center bg-surface-douce px-3 py-2">
+                                    <dt className="text-ink-200 font-medium">Revenus bruts <span className="sr-only">(salaire{coupleAnalysis.isSolo ? '' : 's'} déclaré{coupleAnalysis.isSolo ? '' : 's'})</span></dt>
+                                    <dd><PrivateAmount className="font-mono text-body font-bold text-ink-50">{formatCAD(fiscalBreakdown.grossDisplay)}</PrivateAmount></dd>
+                                </div>
+                                <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">Impôt fédéral</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.fedTaxDisplay)}`}</PrivateAmount></dd></div>
+                                <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">Impôt Québec</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.qcTaxDisplay)}`}</PrivateAmount></dd></div>
+                                <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">RRQ</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.rrqDisplay)}`}</PrivateAmount></dd></div>
+                                <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">AE + RQAP</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.aeRqapDisplay)}`}</PrivateAmount></dd></div>
+                                <div className="gf-quote-cell col-span-2 flex-row justify-between items-center bg-fond px-3 py-2 font-semibold">
+                                    <dt className="text-ink-50">Revenu net disponible</dt>
+                                    <dd><PrivateAmount className="font-mono text-body font-bold text-success-400">{formatCAD(fiscalBreakdown.netDisplay)}</PrivateAmount></dd>
+                                </div>
+                            </dl>
+                        )}
                         <p className="sr-only">Déductions : <PrivateAmount>{`${formatNumber(fiscalBreakdown.averageRate, { decimals: 1 })} %`}</PrivateAmount> en moyenne (<PrivateAmount>{`−${formatCAD(fiscalBreakdown.totalTaxDisplay)}`}</PrivateAmount>)</p>
                     </section>
 

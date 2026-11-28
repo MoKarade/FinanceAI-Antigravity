@@ -3,7 +3,7 @@
 // (verbatim Marc 2026-07-15). Sync idempotente + historique mensuel par catégorie.
 
 import { describe, it, expect } from 'vitest';
-import { syncBudgetWithTransactionCategories, buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, fullHistoryMonths, lastMonths } from '../../utils/budgetSync';
+import { syncBudgetWithTransactionCategories, buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, classifyIncomeTransaction, computeAvgByItem, fullHistoryMonths, lastMonths } from '../../utils/budgetSync';
 import type { BudgetCategory, Transaction } from '../../types';
 
 const REF = new Date(2026, 6, 15); // 15 juillet 2026 (mois 6 = juillet)
@@ -385,5 +385,18 @@ describe('[BUDGET-INCOME-REAL] computeIncomeBreakdown (salaire vs revenus divers
         expect(b.salary).toBe(1640);
         expect(b.other).toBe(745);
         expect(b.total).toBe(2385);
+    });
+
+    it('classifyIncomeTransaction accepte les alias FR/EN, rattrape ADP/DIRECT DEPOSIT non classés et exclut remboursements/transferts', () => {
+        expect(classifyIncomeTransaction(tx({ category: 'Paie', amount: 2100 }))).toBe('salary');
+        expect(classifyIncomeTransaction(tx({ category: 'Salary', amount: 2100 }))).toBe('salary');
+        expect(classifyIncomeTransaction(tx({ category: 'Revenus', amount: 400 }))).toBe('other');
+        expect(classifyIncomeTransaction(tx({ category: 'Direct Deposit', amount: 300 }))).toBe('other');
+        expect(classifyIncomeTransaction(tx({ category: 'Non catégorisé', payee: 'ADP PAYROLL', amount: 2500 }))).toBe('salary');
+        expect(classifyIncomeTransaction(tx({ category: 'Uncategorized', payee: 'DIRECT DEPOSIT GOV', amount: 250 }))).toBe('other');
+        expect(classifyIncomeTransaction(tx({ category: 'Remboursement', payee: 'Interac', amount: 500 }))).toBeNull();
+        expect(classifyIncomeTransaction(tx({ category: 'Magasinage', payee: 'Retour', amount: 120 }))).toBeNull();
+        expect(classifyIncomeTransaction(tx({ category: 'Uncategorized', payee: 'X', amount: 500 }))).toBeNull();
+        expect(classifyIncomeTransaction(tx({ category: 'Salaire', amount: 2000, isTransfer: true }))).toBeNull();
     });
 });

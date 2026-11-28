@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent, screen } from '@testing-library/react';
 import { Budget } from '../../components/Budget';
+import { useFinanceStore } from '../../store/useFinanceStore';
 import type { BudgetCategory, BudgetConfig, Transaction, User } from '../../types';
 
 vi.mock('recharts', async () => {
@@ -36,6 +37,9 @@ const coupleConfig: BudgetConfig = {
 describe('Budget — améliorations ergonomie, filtre personne et parité en 1 clic', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+    afterEach(() => {
+        useFinanceStore.setState({ transactions: [], categorizationRules: [] });
     });
 
     it('filtre les postes par conjoint via personFilter (part du commun + perso du conjoint seulement)', () => {
@@ -104,5 +108,64 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
 
         fireEvent.click(screen.getByRole('button', { name: /Nettoyer \(1\)/i }));
         expect(screen.queryByRole('button', { name: 'Nouvelle Catégorie' })).toBeNull();
+    });
+
+    it('propose de classer un dépôt employeur non classé en Salaire en 1 clic et met à jour le KPI Revenus', () => {
+        const now = new Date();
+        const curDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-05`;
+        const initialTxs: Transaction[] = [
+            { id: 101, date: curDate, payee: 'ENTREPRISE ABC MONTANT', amount: 2600, category: 'Non catégorisé', status: 'processed' } as unknown as Transaction,
+        ];
+        useFinanceStore.setState({ transactions: initialTxs, categorizationRules: [] });
+
+        const StoreConnectedBudget = () => {
+            const txs = useFinanceStore((s) => s.transactions);
+            return (
+                <Budget
+                    transactions={txs}
+                    config={coupleConfig}
+                    budgetItems={[{ id: 'l1', name: 'Loyer', target: 1200, frequency: 'Monthly', type: 'Commun', nature: 'Besoin' }]}
+                    setBudgetItems={() => {}}
+                    apiKey=""
+                />
+            );
+        };
+
+        const { container } = render(<StoreConnectedBudget />);
+        const revenusTile = () => container.querySelector('[data-kpi="Revenus"]') as HTMLElement;
+        expect((revenusTile().querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('0');
+
+        const region = screen.getByRole('region', { name: 'Revenus à classer' });
+        expect(region).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Salaire' }));
+
+        expect((revenusTile().querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('2600');
+        expect(useFinanceStore.getState().transactions[0].category).toBe('Salaire');
+        expect(useFinanceStore.getState().categorizationRules).toHaveLength(1);
+        expect(useFinanceStore.getState().categorizationRules[0].category).toBe('Salaire');
+        expect(screen.queryByRole('region', { name: 'Revenus à classer' })).toBeNull();
+    });
+
+    it('affiche la note profil honnête si 0 paie classée et netSalary saisi sans fabriquer d’objectif', () => {
+        const netOnlyConfig: BudgetConfig = {
+            ...coupleConfig,
+            users: [
+                { ...coupleConfig.users[0], grossSalary: 0, netSalary: 4500 },
+                { ...coupleConfig.users[1], grossSalary: 0, netSalary: 0 },
+            ],
+        };
+        const { container } = render(
+            <Budget
+                transactions={[]}
+                config={netOnlyConfig}
+                budgetItems={[{ id: 'l1', name: 'Loyer', target: 1200, frequency: 'Monthly', type: 'Commun', nature: 'Besoin' }]}
+                setBudgetItems={() => {}}
+                apiKey=""
+            />,
+        );
+        const tile = container.querySelector('[data-kpi="Revenus"]') as HTMLElement;
+        expect(tile.querySelector('[data-kpi-objectif]')).toBeNull();
+        expect(tile.textContent).toContain('Aucune paie classée · Profil');
     });
 });
