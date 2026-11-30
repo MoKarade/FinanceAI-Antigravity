@@ -8,7 +8,6 @@ import { PrivateSliderValue } from './ui/PrivateSliderValue';
 import { maskedSliderAria } from '../utils/privacyAria';
 import { PageHeader } from './ui/PageHeader';
 import { Icon } from './ui/Icon';
-import { CoupleOptimizationCard } from './tax/CoupleOptimizationCard';
 import { BudgetConfig, Asset, Tab } from '../types';
 import { TAB_LABELS } from '../constants';
 // Phase 4 A4: bascule sur services/gemini.ts (Gemini 2.5 Flash + Vision)
@@ -655,9 +654,6 @@ export const TaxCenter: React.FC<TaxCenterProps> = ({ config, assets = [], apiKe
                             <p className="text-meta text-ink-400">Aucun mois complet de transactions — importe tes relevés pour voir le réel ici.</p>
                         )}
                     </section>
-
-                    {/* Phase G.4 — Optimisation fiscale couple IA (rendu uniquement si couple) */}
-                    <CoupleOptimizationCard />
                 </div>
             </div>
 

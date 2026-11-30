@@ -9,7 +9,6 @@ import { ConfirmModal } from '../ui/ConfirmModal';
 import { Modal } from '../ui/Modal';
 import { PropertyConfigurator } from './PropertyConfigurator';
 import { MultiPropertyComparison } from './MultiPropertyComparison';
-import { RealEstateAdviceCard } from './RealEstateAdviceCard';
 import { construireAmortissement, construireComparaisonScenarios } from './calculsImmoLocaux';
 import { ScenariosAchatLocation } from './ScenariosAchatLocation';
 import { AmortissementCards } from './AmortissementCards';
@@ -855,26 +854,6 @@ export const RealEstateWorkspace: React.FC<RealEstateWorkspaceProps> = ({
             </CollapsibleSection>
 
             <MultiPropertyComparison goals={visibleGoals} />
-
-            {/* Phase F.8 — Conseils IA Immobilier (absents des maquettes, gardés). */}
-            <RealEstateAdviceCard
-                replie
-                context={{
-                    price,
-                    downPayment,
-                    mortgageRate: rate,
-                    amortizationYears: amortization,
-                    monthlyMortgagePayment: monthlyMortgage,
-                    propertyTaxesAnnual: taxesYearly,
-                    welcomeTax,
-                    maintenanceAnnual: maintenanceMonthly * 12,
-                    isPrimaryResidence: !!activeGoal.isPrimaryResidence,
-                    isFirstTimeBuyer: !!activeGoal.isFirstTimeBuyer,
-                    currentRent,
-                    marketReturnExpected: marketReturn,
-                    propertyAppreciationExpected: propertyGrowthRate,
-                }}
-            />
         </div>
     );
 };

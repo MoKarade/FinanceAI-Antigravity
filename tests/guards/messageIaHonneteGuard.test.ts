@@ -89,15 +89,15 @@ describe('[AI-BUDGETMODAL-ERROR-COLLAPSE] la clé n\'est accusée que quand elle
             'components/budget/BudgetAiModal.tsx',
             'components/tax/CoupleOptimizationCard.tsx',
             'components/realestate/RealEstateAdviceCard.tsx',
-            'components/Investments.tsx',
+            'components/aiChat/GeminiAssistantModal.tsx',
         ]) {
             const code = readFileSync(resolve(process.cwd(), f), 'utf8');
             expect(/messageErreurIa/.test(code), `${f} ne passe pas par le module partagé`).toBe(true);
         }
         // …et aucune ne réécrit la phrase qui accuse la clé (le test précédent le vérifie sur tout
         // le dépôt ; ici on nomme le témoin qui vient de changer de camp).
-        const invest = stripCommentsJsx(readFileSync(resolve(process.cwd(), 'components/Investments.tsx'), 'utf8'));
-        expect(invest, 'Investments réécrit la phrase qui accuse la clé').not.toMatch(ACCUSE_LA_CLE);
+        const assistant = stripCommentsJsx(readFileSync(resolve(process.cwd(), 'components/aiChat/GeminiAssistantModal.tsx'), 'utf8'));
+        expect(assistant, 'GeminiAssistantModal réécrit la phrase qui accuse la clé').not.toMatch(ACCUSE_LA_CLE);
     });
 
     it('chaque exemption est RÉELLE — une exemption périmée se retire', () => {

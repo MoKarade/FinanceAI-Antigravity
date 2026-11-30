@@ -14,31 +14,35 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act, waitFor } from '@testing-library/react';
 import { CoupleOptimizationCard } from '../../components/tax/CoupleOptimizationCard';
 import { RealEstateAdviceCard } from '../../components/realestate/RealEstateAdviceCard';
-import { Investments } from '../../components/Investments';
+import { GeminiAssistantModal } from '../../components/aiChat/GeminiAssistantModal';
 import { MESSAGE_IA_MODE_DISCRET } from '../../services/messageErreurIa';
 import { useFinanceStore } from '../../store/useFinanceStore';
-import type { BudgetConfig, User, Asset, ProjectionConfig } from '../../types';
+import type { BudgetConfig, User } from '../../types';
 
 const couple = vi.fn(async () => []);
 const immo = vi.fn(async () => null);
-const rebal = vi.fn(async () => ({ forme: 'sans-reponse' as const }));
+const execTourMock = vi.fn(async () => ({
+    texte: 'Réponse test',
+    blocs: [],
+    modifications: [],
+    navigation: [],
+    etapes: [],
+    iterations: 1,
+    limiteAtteinte: false,
+}));
 vi.mock('../../services/gemini', async () => {
     const reel = await vi.importActual<typeof import('../../services/gemini')>('../../services/gemini');
     return {
         ...reel,
         getCoupleOptimizationStrategies: (...a: unknown[]) => couple(...(a as [])),
         getRealEstateAdvice: (...a: unknown[]) => immo(...(a as [])),
-        getRebalanceJustifications: (...a: unknown[]) => rebal(...(a as [])),
     };
 });
-vi.mock('recharts', async () => {
-    const R = await import('react');
-    const P = ({ children }: { children?: React.ReactNode }) => R.createElement('div', null, children);
+vi.mock('../../services/assistant/agentLoop', async () => {
+    const reel = await vi.importActual<typeof import('../../services/assistant/agentLoop')>('../../services/assistant/agentLoop');
     return {
-        ResponsiveContainer: P, PieChart: P, BarChart: P, LineChart: P, AreaChart: P, ComposedChart: P,
-        Pie: () => null, Bar: () => null, Area: () => null, Line: () => null, Cell: () => null,
-        Legend: () => null, ReferenceLine: () => null,
-        XAxis: () => null, YAxis: () => null, Tooltip: () => null, CartesianGrid: () => null,
+        ...reel,
+        executerTour: (...a: unknown[]) => execTourMock(...(a as [])),
     };
 });
 
@@ -54,7 +58,7 @@ const avecCle = () => act(() => { useFinanceStore.setState({ config, apiKeys: { 
 
 afterEach(() => {
     cleanup();
-    couple.mockClear(); immo.mockClear(); rebal.mockClear();
+    couple.mockClear(); immo.mockClear(); execTourMock.mockClear();
     // `isPrivacyMode` est un état de MODULE : sans remise à zéro, un cas contamine le suivant.
     setDiscret(false);
 });
@@ -99,37 +103,18 @@ describe('[AI-PRIVACY-CONSEILS-NON-GATES] RealEstateAdviceCard', () => {
     });
 });
 
-const proj = {
-    years: 30, returnRate: 6, inflationRate: 2, savingsMode: 'manual', manualContribution: 0,
-    usePortfolioRate: false, returnRates: { celi: 7, reer: 6.5, nonReg: 6.5, crypto: 10, cash: 3 },
-    emergencyFundMonths: 6, salaryGrowth: 2, propertyGrowthRate: 3,
-} as unknown as ProjectionConfig;
-const assets = [
-    { id: 'a1', symbol: 'XEQT', name: 'XEQT', sector: 'Index', region: 'world', accountType: 'CELI', currency: 'CAD', quantity: 10, currentPrice: 100, buyPrice: 90, dateBought: '2025-01-01', priceHistory: [] },
-] as unknown as Asset[];
-const monterInvestissements = () => {
-    render(
-        <Investments assets={assets} setAssets={vi.fn()}
-            investmentAccounts={[]} setInvestmentAccounts={vi.fn()}
-            investmentTransactions={[]} setInvestmentTransactions={vi.fn()}
-            apiKey="sk-test" transactions={[]} budgetItems={[]}
-            config={config} projection={proj} setProjection={vi.fn()} />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: /Répartition & rééquilibrage/i }));
-    return screen.getByRole('button', { name: /Pourquoi ces actions/ });
-};
-
-describe('[AI-PRIVACY-CONSEILS-NON-GATES] Investments — justifications du rééquilibrage', () => {
-    it('mode discret : le service n’est JAMAIS appelé et l’écran dit pourquoi', () => {
+describe('[AI-PRIVACY-CONSEILS-NON-GATES] Conseiller IA unifié — mode discret', () => {
+    it('mode discret : le fil est masqué, Gemini n’est JAMAIS appelé et l’alerte explique pourquoi', () => {
         avecCle(); setDiscret(true);
-        fireEvent.click(monterInvestissements());
-        expect(rebal).not.toHaveBeenCalled();
+        render(<GeminiAssistantModal isOpen onClose={() => {}} />);
         expect(screen.getByText(MESSAGE_IA_MODE_DISCRET)).toBeTruthy();
+        expect(screen.queryByTestId('assistant-fil')).toBeNull();
+        expect(execTourMock).not.toHaveBeenCalled();
     });
-    it('contrôle — mode normal : le service est appelé une fois', async () => {
+    it('contrôle — mode normal : le fil du Conseiller IA est rendu sans alerte mode discret', () => {
         avecCle();
-        fireEvent.click(monterInvestissements());
-        await waitFor(() => expect(rebal).toHaveBeenCalledTimes(1));
+        render(<GeminiAssistantModal isOpen onClose={() => {}} />);
+        expect(screen.getByTestId('assistant-fil')).toBeTruthy();
         expect(screen.queryByText(MESSAGE_IA_MODE_DISCRET)).toBeNull();
     });
 });

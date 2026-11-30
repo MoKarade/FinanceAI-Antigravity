@@ -137,9 +137,9 @@ describe('Investments — comparaison multi-titres (REFONTE-NAV-L2b)', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Comparer' }));
         fireEvent.click(screen.getByRole('button', { name: 'Comparer VFV.TO' }));
         expect(screen.getByRole('button', { name: 'Voir courbe' })).toBeInTheDocument();
-        // Aller-retour par un autre sous-onglet.
-        fireEvent.click(screen.getByRole('tab', { name: /Analyse IA/i }));
-        fireEvent.click(screen.getByRole('tab', { name: /Mon portefeuille/i }));
+        // Aller-retour en refermant puis rouvrant la section « Détail des titres, DCA & dividendes ».
+        fireEvent.click(screen.getByRole('button', { name: /Détail des titres, DCA & dividendes/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Détail des titres, DCA & dividendes/i }));
         // Mode désarmé : plus de cases, bouton bascule revenu à « Comparer » (non pressé).
         expect(screen.queryByRole('button', { name: 'Comparer VFV.TO' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'Voir courbe' })).toBeNull();

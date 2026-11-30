@@ -31,6 +31,11 @@ import { PROMPT_DATA_ISOLATION_NOTE } from '../../utils/promptSafety';
 import { TRANCHES, jsonSur, type TrancheCollection, type TrancheListeTexte, type TrancheObjet } from './tranches';
 import { argsAfficherBloc, type BlocRiche } from './blocsRiches';
 import { journaliserEcriture, type EntreeJournal } from './journalModifications';
+import {
+    buildHomeAffordabilityBloc,
+    construireBilanComplet,
+    evaluerCapaciteAchatMaison,
+} from './homeAffordability';
 
 type TypeAction = 'lecture' | 'ecriture';
 
@@ -524,6 +529,45 @@ const actionsApplication: ActionAssistant[] = [
                     })),
                 }),
                 bloc: buildCommitteeTableauBloc(report),
+            };
+        },
+    },
+    {
+        nom: 'consulter_bilan_complet',
+        description: 'Retourne en un appel le dossier complet à 360° : patrimoine net, liquidités, placements (CELI, CELIAPP, REER, non-enregistré), revenus bruts et nets réels, dépenses et loyer réels, charges fixes/abonnements détectés, dettes, fiscalité QC/CA, projets, jalons de projection et capacité immobilière.',
+        type: 'lecture',
+        tranches: [],
+        schema: z.object({}).strict(),
+        executer: async (etat) => {
+            const proj = facadeStoreAssistant.etatProjection();
+            return {
+                pourModele: enveloppeDonnees(
+                    construireBilanComplet(
+                        etat,
+                        new Date(),
+                        proj.chartData as unknown as ReadonlyArray<Record<string, unknown>> | undefined,
+                    ),
+                ),
+            };
+        },
+    },
+    {
+        nom: 'evaluer_achat_immobilier',
+        description: 'Calcule la vraie capacité d’achat immobilier au Québec/Canada (prix confortable vs plafond bancaire OSFI B-20, prix sans SCHL à 20 %, mise de fonds mobilisable après coussin d’urgence, CELIAPP + RAP, taxe de bienvenue et frais de clôture, et évolution maintenant / 1 an / 2 ans / 3 ans). Optionnellement compare à un prix cible.',
+        type: 'lecture',
+        tranches: [],
+        schema: z.object({
+            prixCibleCad: z.number().positive().finite().optional().describe('Prix de maison visé en CAD (facultatif).'),
+            tauxHypothecairePct: z.number().min(0.5).max(15).optional().describe('Taux hypothécaire contractuel % (défaut 4,5 %).'),
+            amortissementAns: z.number().int().min(5).max(30).optional().describe('Amortissement en années (défaut 30 si 1er acheteur, sinon 25).'),
+            municipalite: z.enum(['montreal', 'reste_qc']).optional().describe('Municipalité pour la taxe de bienvenue (montreal ou reste_qc).'),
+            premierAcheteur: z.boolean().optional().describe('Vrai si 1er acheteur (active RAP jusqu’à 60 000 $/pers. et amortissement 30 ans).'),
+        }).strict(),
+        executer: async (etat, args: { prixCibleCad?: number; tauxHypothecairePct?: number; amortissementAns?: number; municipalite?: 'montreal' | 'reste_qc'; premierAcheteur?: boolean }) => {
+            const rapport = evaluerCapaciteAchatMaison(etat, args);
+            return {
+                pourModele: enveloppeDonnees(rapport),
+                bloc: buildHomeAffordabilityBloc(rapport),
             };
         },
     },

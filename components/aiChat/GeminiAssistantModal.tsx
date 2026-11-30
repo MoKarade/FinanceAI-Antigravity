@@ -46,11 +46,11 @@ interface GeminiAssistantModalProps {
 }
 
 const QUESTIONS_RAPIDES = [
-    { id: 'bilan', label: 'Bilan express', question: 'Fais un bilan express de mon patrimoine et de mes priorités financières.' },
-    { id: 'opportunite', label: 'Analyser Anthropic / titre', question: 'Est-ce que ça vaut le coup d’acheter Anthropic ?' },
+    { id: 'maison', label: 'Acheter une maison ?', question: 'Quand puis-je acheter une maison et à quel prix selon ma situation réelle ?' },
+    { id: 'bilan', label: 'Bilan complet', question: 'Fais un bilan complet de mon patrimoine, de mes revenus réels, de mes dépenses et de mes priorités.' },
     { id: 'plan', label: 'Plan Jour → Décennie', question: 'Donne-moi mon plan d’action clair par jour, semaine, mois, année et décennie.' },
-    { id: 'fiscalite', label: 'Optimiser CELI & REER', question: 'Comment optimiser mon CELI, mon REER et réduire mes impôts cette année ?' },
-    { id: 'budget', label: 'Transactions & Budget', question: 'Analyse mon budget mensuel, mes transactions d’octobre et novembre et mon épargne.' },
+    { id: 'fiscalite', label: 'Optimiser CELI & REER', question: 'Comment optimiser mon CELIAPP, mon CELI, mon REER et réduire mes impôts cette année ?' },
+    { id: 'budget', label: 'Transactions & Budget', question: 'Analyse mon budget mensuel, mes dernières transactions et mon taux d’épargne réel.' },
     { id: 'retraite', label: 'Trajectoire retraite', question: 'Suis-je sur la bonne voie pour atteindre mon objectif de retraite ?' },
 ] as const;
 
@@ -350,8 +350,8 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
                     <Icon name="sparkles" size={16} className="text-repere shrink-0" />
                 </span>
             }
-            title="Assistant financier"
-            subtitle="Lit et modifie tes données sur demande · chaque modification est annulable"
+            title="Conseiller IA"
+            subtitle="Accès complet à tout ton dossier · recommandations chiffrées et actions annulables"
         >
             <div data-testid="assistant-panneau" className="flex flex-col md:flex-row gap-3 md:gap-4 h-[min(60vh,480px)] max-h-[calc(100dvh-9.5rem)] min-h-[260px] overflow-hidden">
                 {/* Barre latérale : historique des conversations */}

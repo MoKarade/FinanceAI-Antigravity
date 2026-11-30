@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
     Asset,
     AppState,
@@ -14,15 +14,7 @@ import { PageHeader } from './ui/PageHeader';
 import { ProjectionStaleBanner } from './ui/ProjectionStaleBanner';
 import { Icon } from './ui/Icon';
 import { Pill } from './ui/Pill';
-import { SubTabs, panelId, tabId } from './ui/SubTabs';
-import { Skeleton } from './ui/Skeleton';
-import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { type ValoriaQuickSignal } from '../services/valoria/valoriaIntegration';
-
-const ValoriaWorkspace = lazyWithRetry(
-    () => import('./valoria/ValoriaWorkspace').then((m) => ({ default: m.ValoriaWorkspace })),
-    'ValoriaWorkspace',
-);
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip as ReTooltip } from 'recharts';
 import { Badge } from './ui/Badge';
 import { FxEstimateBadge } from './ui/FxEstimateBadge';
@@ -58,19 +50,11 @@ import { CeliAssetNudge } from './CeliAssetNudge';
 import { PrivateAmount } from './ui/PrivateAmount';
 import { ChartDataTable, type ChartDataColumn } from './ui/ChartDataTable';
 import { MASKED_AMOUNT_LABEL } from '../utils/privacyAria';
-import { MultiAgentCommitteeView } from './investments/MultiAgentCommitteeView';
-import { getRebalanceJustifications, type RebalanceActionInput } from '../services/gemini';
-import { messageErreurIa, MESSAGE_IA_MODE_DISCRET } from '../services/messageErreurIa';
 import {
-    PLACEMENTS_TABS,
-    shouldOpenExpertTools,
     type InitialPlacementsSubTab,
-    type PlacementsSubTab,
     type TargetModelEntry,
 } from './investments/investmentsHelpers';
 import { useInvestmentsPortfolio } from './investments/useInvestmentsPortfolio';
-
-export type { PlacementsSubTab } from './investments/investmentsHelpers';
 
 const COLORS_SECTOR: Record<string, string> = {
     'Technologie': '#5b82bf',
@@ -169,9 +153,8 @@ export const Investments: React.FC<InvestmentsProps> = ({
     assets, setAssets, projection, setProjection, apiKey, onOpenValoria, initialSubTab,
 }) => {
     void onOpenValoria;
-    // Phase E.7 — apiKey du store (fallback prop pour rétrocompat) pour appeler Gemini
-    const geminiKeyFromStore = useFinanceStore(s => s.apiKeys.gemini);
-    const geminiKey = geminiKeyFromStore || apiKey || '';
+    void apiKey;
+    void initialSubTab;
 
     // [A11Y-CHARTS] tables de données sr-only pour les donuts d'allocation (Recharts opaque aux
     // lecteurs d'écran). Classe d'actif visible ; Valeur $ ET part % masquées en mode privé (parité PrivateAmount ;
@@ -193,38 +176,8 @@ export const Investments: React.FC<InvestmentsProps> = ({
     // Performance, les chips du graphe et les cartes par titre. Le score de santé reste FIXÉ sur 24h
     // (momentum court terme — indépendant du sélecteur, sinon le badge header changerait avec la vue).
     const [perfPeriod, setPerfPeriod] = useState<PerfPeriod>('24H');
-    // Phase E.3 — sous-onglets pour aérer la page (doc directives §4)
-    // PH4-INV-4 — « moins de pages » : Rééquilibrage fusionné dans Allocation (4 → 3 sous-onglets).
-    const pendingFocus = useFinanceStore(s => s.pendingFocus);
-    const [subTab, setSubTab] = useState<PlacementsSubTab>(() =>
-        initialSubTab === 'ai_committee' ? 'ai_committee' : 'portfolio',
-    );
-    const [expertToolsOpen, setExpertToolsOpen] = useState<boolean>(() => {
-        if (initialSubTab === 'quant_advisor') return true;
-        if (pendingFocus && (pendingFocus.tab === TabEnum.INVESTMENTS || pendingFocus.tab === TabEnum.VALORIA) && Date.now() <= pendingFocus.expiresAt) {
-            return shouldOpenExpertTools(pendingFocus.section);
-        }
-        return false;
-    });
     const [allocationOpen, setAllocationOpen] = useState(false);
     const [detailOpen, setDetailOpen] = useState(false);
-    const [committeePrefillQuestion, setCommitteePrefillQuestion] = useState<string | null>(null);
-    useEffect(() => {
-        if (initialSubTab === 'quant_advisor') {
-            setExpertToolsOpen(true);
-        } else if (initialSubTab === 'ai_committee') {
-            setExpertToolsOpen(false);
-            setSubTab('ai_committee');
-        }
-    }, [initialSubTab]);
-    useEffect(() => {
-        if (!pendingFocus || (pendingFocus.tab !== TabEnum.INVESTMENTS && pendingFocus.tab !== TabEnum.VALORIA) || Date.now() > pendingFocus.expiresAt) {
-            return;
-        }
-        if (shouldOpenExpertTools(pendingFocus.section)) {
-            setExpertToolsOpen(true);
-        }
-    }, [pendingFocus]);
     const etroit = useViewportBelowLg();
     const configStore = useFinanceStore(s => s.config);
     // Phase E.6 — filtre interactif Geo/Sector cliqué dans la pie
@@ -314,14 +267,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
         setProjection({ ...projection, investmentTargetPcts: pcts });
     };
     const [isRebalanceEdit, setIsRebalanceEdit] = useState(false);
-    // Phase E.7 — justifications IA des actions de rééquilibrage
-    const [iaJustifications, setIaJustifications] = useState<Map<string, string>>(new Map());
-    const [isFetchingJustifications, setIsFetchingJustifications] = useState(false);
-    // [AI-REBALANCE-CAUSE-PERDUE] Le MESSAGE, pas un booléen. `[REBALANCE-SILENT-FAIL]` avait déjà
-    // vu qu'un tableau vide se lisait « l'IA n'avait rien à ajouter » sur un 429 ou une clé
-    // invalide — mais l'état d'erreur qu'il a ajouté ne pouvait rien dire de plus, parce que la
-    // CAUSE était jetée dans le service. Elle remonte maintenant jusqu'ici.
-    const [justificationsError, setJustificationsError] = useState<string | null>(null);
     // Phase E.9 — modal d'ajout manuel d'une action
     const [showAddStockForm, setShowAddStockForm] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null); // suppression de position (2 clics)
@@ -349,10 +294,10 @@ export const Investments: React.FC<InvestmentsProps> = ({
     // désarme. Sinon l'état survivrait en SILENCE (cases cochées invisibles depuis Overview/
     // Allocation) et « Détail » rouvrirait un mode que l'utilisateur croyait quitté.
     useEffect(() => {
-        if (subTab === 'portfolio' && !expertToolsOpen && detailOpen) return;
+        if (detailOpen) return;
         setIsCompareMode(false);
         setSelectedCompareSymbols(new Set());
-    }, [subTab, expertToolsOpen, detailOpen]);
+    }, [detailOpen]);
 
     // --- INSTANT DATA LOAD ---
     // Utilise usePortfolioHistory hook dérivé des données réelles du portefeuille.
@@ -421,44 +366,20 @@ export const Investments: React.FC<InvestmentsProps> = ({
     // D2 (activation) — sans aucun actif, la page affichait un score à 0, une allocation et des
     // graphes vides (barren). On propose un accueil clair « ajoute ton premier placement » +
     // l'onglet Analyse IA accessible directement. Early-return placé APRÈS tous les hooks.
-    if (assets.length === 0 && subTab !== 'ai_committee' && !expertToolsOpen) {
+    if (assets.length === 0) {
         return (
             <div className="space-y-6 stagger-in pb-10 relative">
                 <PageHeader
                     title={TAB_LABELS[TabEnum.INVESTMENTS]}
-                    nav={
-                        <SubTabs<PlacementsSubTab>
-                            idPrefix="placements"
-                            label="Vues Placements"
-                            tabs={PLACEMENTS_TABS}
-                            active={subTab}
-                            onSelect={(next) => {
-                                setExpertToolsOpen(false);
-                                setSubTab(next);
-                            }}
-                        />
-                    }
                     actions={
-                        <span className="flex flex-wrap items-center justify-end gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setShowAddStockForm(true)}
-                                className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent text-sur-accent text-xs font-semibold transition-opacity hover:opacity-90 whitespace-nowrap focus-ring"
-                            >
-                                <Icon name="plus" size={14} aria-hidden="true" />
-                                <span>Ajouter un titre</span>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setExpertToolsOpen(true)}
-                                aria-label="Outils experts · Quant IA"
-                                aria-expanded={expertToolsOpen}
-                                className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-bordure bg-transparent hover:bg-surface-douce text-xs font-medium text-ink-300 hover:text-ink-50 transition-colors whitespace-nowrap focus-ring"
-                            >
-                                <Icon name="flask" size={14} aria-hidden="true" />
-                                <span>Outils experts</span>
-                            </button>
-                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setShowAddStockForm(true)}
+                            className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent text-sur-accent text-xs font-semibold transition-opacity hover:opacity-90 whitespace-nowrap focus-ring"
+                        >
+                            <Icon name="plus" size={14} aria-hidden="true" />
+                            <span>Ajouter un titre</span>
+                        </button>
                     }
                 />
                 <div className="gf-terminal-card premium-card p-6">
@@ -467,7 +388,7 @@ export const Investments: React.FC<InvestmentsProps> = ({
                         <h2 className="text-h2 text-ink-50 font-bold">Ajoute ton premier placement</h2>
                         <p className="text-meta text-ink-300 max-w-md mx-auto leading-snug">
                             Saisis un titre à la main pour voir ton score de diversification, ton allocation
-                            géographique/sectorielle et tes revenus passifs, ou interroge directement le Comité IA.
+                            géographique/sectorielle et tes revenus passifs.
                         </p>
                         <div className="flex flex-wrap justify-center gap-2.5 pt-2">
                             <button
@@ -476,14 +397,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
                                 className="gf-chip gf-chip-active px-4 py-2 rounded-full text-meta font-bold transition-colors focus-ring"
                             >
                                 Ajouter un titre
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setSubTab('ai_committee')}
-                                className="touch-target min-h-11 gf-chip px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce text-meta font-semibold text-texte hover:bg-bordure transition-colors focus-ring inline-flex items-center gap-1.5"
-                            >
-                                <Icon name="sparkles" size={14} aria-hidden="true" />
-                                <span>Analyser un titre (IA)</span>
                             </button>
                         </div>
                     </div>
@@ -621,18 +534,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
             <ProjectionStaleBanner />
             <PageHeader
                 title={TAB_LABELS[TabEnum.INVESTMENTS]}
-                nav={
-                    <SubTabs<PlacementsSubTab>
-                        idPrefix="placements"
-                        label="Vues Placements"
-                        tabs={PLACEMENTS_TABS}
-                        active={subTab}
-                        onSelect={(next) => {
-                            setExpertToolsOpen(false);
-                            setSubTab(next);
-                        }}
-                    />
-                }
                 actions={
                     // [FX-FALLBACK-SILENCIEUX] : les totaux de cette page convertissent des avoirs
                     // étrangers en CAD — le signal doit vivre ICI (pastille à côté du score).
@@ -645,55 +546,13 @@ export const Investments: React.FC<InvestmentsProps> = ({
                             <Icon name="plus" size={14} aria-hidden="true" />
                             <span>Ajouter un titre</span>
                         </button>
-                        <button
-                            type="button"
-                            onClick={() => setExpertToolsOpen((prev) => !prev)}
-                            aria-label="Outils experts · Quant IA"
-                            aria-expanded={expertToolsOpen}
-                            className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-bordure bg-transparent hover:bg-surface-douce text-xs font-medium text-ink-300 hover:text-ink-50 transition-colors whitespace-nowrap focus-ring"
-                        >
-                            <Icon name="flask" size={14} aria-hidden="true" />
-                            <span>Outils experts</span>
-                        </button>
                         <FxEstimateBadge size="md" />
                         {badgeScore}
                     </span>
                 }
             />
 
-            {expertToolsOpen ? (
-                <div className="space-y-4">
-                    <div className="gf-terminal-card bg-surface border border-bordure px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs sm:text-sm font-semibold text-ink-100">
-                            Outils quantitatifs avancés Valoria (7 Agents, Backtest, Black-Litterman)
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => setExpertToolsOpen(false)}
-                            className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-douce border border-bordure-champ text-xs font-semibold text-texte hover:bg-bordure transition-colors focus-ring"
-                        >
-                            <Icon name="chevron-left" size={14} aria-hidden="true" />
-                            <span>Retour à Placements</span>
-                        </button>
-                    </div>
-                    <Suspense fallback={<Skeleton variant="chart" className="h-96" />}>
-                        <ValoriaWorkspace embeddedInPlacements />
-                    </Suspense>
-                </div>
-            ) : (
-            <div key={subTab} role="tabpanel" id={panelId('placements', subTab)} aria-labelledby={tabId('placements', subTab)} tabIndex={0} className="space-y-5 focus-ring rounded-card animate-tab-in stagger-in">
-            {subTab === 'ai_committee' && (
-                <MultiAgentCommitteeView
-                    initialQuestion={committeePrefillQuestion}
-                    onClearInitialQuestion={() => setCommitteePrefillQuestion(null)}
-                    onAddTicker={() => setShowAddStockForm(true)}
-                    onOpenSettings={() => navigateWithFocus(TabEnum.SETTINGS)}
-                />
-            )}
-
             {/* Ruban d'allocation par enveloppe + KPI + Graphe + Titres détenus + 2 sections repliables */}
-            {subTab === 'portfolio' && (
-                <>
                     <CoursPerimesNotice titres={coursPerimes} onRefresh={handleRefreshPrices} isRefreshing={isRefreshingPrices} />
                     <CeliAssetNudge onAddAsset={() => setShowAddStockForm(true)} />
                     <BrokerReconciliationCard variant="compact" />
@@ -852,17 +711,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
                         onSelectSymbole={(sym) => {
                             setSelectedKeys(new Set([sym]));
                             document.getElementById('perf-comparee-titre')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                        }}
-                        onInspectValoria={(sym) => {
-                            navigateWithFocus(TabEnum.INVESTMENTS, `asset:${sym}`);
-                            setExpertToolsOpen(true);
-                        }}
-                        onAnalyzeAi={(sym, nom) => {
-                            setCommitteePrefillQuestion(
-                                `Est-ce que ça vaut le coup d’acheter, conserver ou renforcer ${nom ? `${nom} (${sym})` : sym} ?`,
-                            );
-                            setExpertToolsOpen(false);
-                            setSubTab('ai_committee');
                         }}
                     />
                     {/* CI-1000x Phase 1 (axe B) — répartition du portefeuille par personne (mode couple), pleine largeur sans colonne vide. */}
@@ -1091,49 +939,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
                                         </PrivateAmount>
                                     </div>
                                     <div className="flex items-center gap-2 flex-wrap">
-                                        {hasActions && geminiKey && (
-                                            <button
-                                                type="button"
-                                                onClick={async () => {
-                                                    if (useFinanceStore.getState().isPrivacyMode) {
-                                                        setJustificationsError(MESSAGE_IA_MODE_DISCRET);
-                                                        return;
-                                                    }
-                                                    setIsFetchingJustifications(true);
-                                                    setJustificationsError(null);
-                                                    const inputs: RebalanceActionInput[] = rebalancingActions.map(a => ({
-                                                        id: a.id,
-                                                        label: a.label,
-                                                        action: a.action,
-                                                        currentPct: a.currentPct,
-                                                        targetPct: a.targetPct,
-                                                        diffAmount: a.diffAmount,
-                                                    }));
-                                                    const res = await getRebalanceJustifications(inputs, geminiKey);
-                                                    if (res.forme === 'ok') {
-                                                        const map = new Map<string, string>();
-                                                        res.justifications.forEach(j => map.set(j.actionId, j.reason));
-                                                        setIaJustifications(map);
-                                                    } else if (res.forme === 'echec') {
-                                                        setJustificationsError(messageErreurIa(res.err));
-                                                    } else if (res.forme === 'sans-cle') {
-                                                        setJustificationsError(messageErreurIa(null, { cleAbsente: true }));
-                                                    } else if (res.forme === 'sans-reponse') {
-                                                        setJustificationsError("L'IA n'a rien rendu d'exploitable pour ces actions. Réessaie.");
-                                                    }
-                                                    setIsFetchingJustifications(false);
-                                                }}
-                                                disabled={isFetchingJustifications}
-                                                className="gf-chip px-3 py-1.5 bg-surface-douce text-texte border border-bordure-champ rounded-full text-meta font-bold hover:bg-accent hover:text-sur-accent transition-colors disabled:opacity-50"
-                                            >
-                                                {isFetchingJustifications ? 'Analyse…' : 'Pourquoi ces actions ?'}
-                                            </button>
-                                        )}
-                                        {justificationsError !== null && (
-                                            <p role="status" className="text-danger-400 text-tiny">
-                                                {justificationsError}
-                                            </p>
-                                        )}
                                         <button
                                             aria-pressed={isRebalanceEdit}
                                             onClick={() => setIsRebalanceEdit(!isRebalanceEdit)}
@@ -1230,12 +1035,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
                                                     style={{ left: `${item.targetPct}%` }}
                                                 />
                                             </div>
-                                            {iaJustifications.has(item.id) && (
-                                                <div className="mt-3 pt-3 border-t border-bordure text-tiny text-ink-300 italic flex gap-2">
-                                                    <Icon name="sparkles" size={12} className="text-ink-400 shrink-0 mt-0.5" />
-                                                    <span className="leading-relaxed">{iaJustifications.get(item.id)}</span>
-                                                </div>
-                                            )}
                                         </div>
                                     ))}
                                 </div>
@@ -1585,11 +1384,6 @@ export const Investments: React.FC<InvestmentsProps> = ({
             <BrokerReconciliationCard variant="full" />
             </div>
             </CollapsibleSection>
-            </>
-            )}
-
-            </div>
-            )}
 
             {/* [REFONTE-NAV-L2b] Modale de comparaison superposée (ex-Accueil Phase D.4) :
                 1 titre → mode PRIX ; 2+ → base 100 (%) par défaut (toggle interne à StockChart). */}

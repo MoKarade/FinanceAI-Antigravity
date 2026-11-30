@@ -33,7 +33,6 @@ import { Drawer } from './ui/Drawer';
 import { type FutureDrawerId, tiroirDomId } from './future/OutilsProjection';
 import { couleurSerie } from './future/seriesConfig';
 import { Badge } from './ui/Badge';
-import { Icon } from './ui/Icon';
 import { PrivateAmount } from './ui/PrivateAmount';
 import {
     Area,
@@ -1472,20 +1471,7 @@ export const FutureProjection: React.FC<FutureProjectionProps> = ({
             <PageHeader
                 title="Projection"
                 badge={insolvencyBadge}
-                actions={
-                    <span className="flex flex-wrap items-center justify-end gap-2">
-                        <button
-                            type="button"
-                            onClick={() => useFinanceStore.getState().navigateWithFocus(Tab.INVESTMENTS, 'tab:intelligence')}
-                            onMouseEnter={() => prefetchTab(Tab.INVESTMENTS)}
-                            className="touch-target min-h-11 px-3 py-1.5 rounded-full border border-bordure-champ bg-surface hover:bg-surface-douce text-xs font-semibold text-texte inline-flex items-center gap-1.5 whitespace-nowrap focus-ring"
-                        >
-                            <Icon name="sparkles" size={14} aria-hidden="true" />
-                            <span>Quant IA</span>
-                        </button>
-                        <FutureHealthSummary />
-                    </span>
-                }
+                actions={<FutureHealthSummary />}
             />
 
             {curveRestoring && (

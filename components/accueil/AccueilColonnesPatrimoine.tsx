@@ -35,7 +35,6 @@ interface AccueilColonnesPatrimoineProps {
     operationsRecentes: Transaction[];
     prochainsJalons: JalonPatrimonial[];
     anneeActuelle: number;
-    onAskGemini: (query: string) => void;
     colonnesRepartition: ChartDataColumn[];
 }
 
@@ -57,7 +56,6 @@ export const AccueilColonnesPatrimoine: React.FC<AccueilColonnesPatrimoineProps>
     operationsRecentes,
     prochainsJalons,
     anneeActuelle,
-    onAskGemini,
     colonnesRepartition,
 }) => (
     <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-bordure bg-surface">
@@ -76,15 +74,6 @@ export const AccueilColonnesPatrimoine: React.FC<AccueilColonnesPatrimoineProps>
                         </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                        <button
-                            type="button"
-                            onClick={() => navigateWithFocus(Tab.INVESTMENTS, 'tab:portfolio')}
-                            onMouseEnter={() => prefetchTab(Tab.INVESTMENTS)}
-                            className="touch-target min-h-11 px-3.5 py-1.5 rounded-full border border-bordure-champ bg-surface hover:bg-surface-douce text-xs font-medium text-texte inline-flex items-center gap-1.5 focus-ring"
-                        >
-                            <Icon name="sparkles" size={14} aria-hidden="true" />
-                            <span>Conseiller 7 Agents</span>
-                        </button>
                         <button
                             type="button"
                             onClick={() => setActiveTab(Tab.INVESTMENTS)}
@@ -385,19 +374,6 @@ export const AccueilColonnesPatrimoine: React.FC<AccueilColonnesPatrimoineProps>
                             </PrivateAmount>
                         </span>
                     </div>
-
-                    <button
-                        type="button"
-                        onClick={() =>
-                            onAskGemini(
-                                'Quelles sont les 3 meilleures actions concrètes à exécuter ce mois-ci sur mon portefeuille et mon budget ?',
-                            )
-                        }
-                        className="touch-target px-3.5 py-1.5 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-xs font-medium text-ink-100 inline-flex items-center gap-1.5 transition-colors focus-ring whitespace-nowrap shrink-0"
-                    >
-                        <Icon name="sparkles" size={14} className="text-repere" aria-hidden="true" />
-                        <span>Gemini</span>
-                    </button>
                 </div>
 
                 <div className="divide-y divide-bordure">

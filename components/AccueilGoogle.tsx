@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Tab } from '../types';
 import type { ProjectionChartPoint } from '../services/projection/types';
 import { useFinanceStore } from '../store/useFinanceStore';
@@ -34,7 +34,6 @@ import { MASKED_AMOUNT_LABEL } from '../utils/privacyAria';
 import { type ChartDataColumn } from './ui/ChartDataTable';
 import { HubConnexionsModal } from './future/HubConnexionsModal';
 import { useFirebaseAuth } from './auth/FirebaseAuthGate';
-import { lazyWithRetry } from '../utils/lazyWithRetry';
 import type { ValoriaQuickSignal } from '../services/valoria/valoriaIntegration';
 import type {
     AccueilGoogleProps,
@@ -58,11 +57,6 @@ import { AccueilRepereBandeau } from './accueil/AccueilRepereBandeau';
 import { AccueilColonnesPatrimoine } from './accueil/AccueilColonnesPatrimoine';
 import { computeMarketImpactSummary } from '../services/marketImpactSummary';
 import { MarketImpactCard } from './future/MarketImpactCard';
-
-const GeminiAssistantModal = lazyWithRetry(
-    () => import('./aiChat/GeminiAssistantModal').then((m) => ({ default: m.GeminiAssistantModal })),
-    'GeminiAssistantModal',
-);
 
 export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
     state,
@@ -150,7 +144,6 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
     const [pointSurvole, setPointSurvole] = useState<PointTrajectoire | null>(null);
     const [pointEpingle, setPointEpingle] = useState<PointTrajectoire | null>(null);
     const [showConnexionsModal, setShowConnexionsModal] = useState(false);
-    const [showGeminiModal, setShowGeminiModal] = useState(false);
 
     useEffect(() => {
         setPointSurvole(null);
@@ -894,11 +887,6 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
 
     const anneeActuelle = Number(todayIso.slice(0, 4)) || 2026;
 
-    const ouvrirQuestionGemini = (q: string) => {
-        setRequete(q);
-        setShowGeminiModal(true);
-    };
-
     const basculerHorizonSuivant = () => {
         const idx = HORIZONS.findIndex((h) => h.cle === horizon);
         const suivant = HORIZONS[(idx + 1) % HORIZONS.length] ?? HORIZONS[0]!;
@@ -1018,7 +1006,6 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
                     operationsRecentes={operationsRecentes}
                     prochainsJalons={prochainsJalons}
                     anneeActuelle={anneeActuelle}
-                    onAskGemini={ouvrirQuestionGemini}
                     colonnesRepartition={colonnesRepartition}
                 />
             </section>
@@ -1027,19 +1014,6 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
                 isOpen={showConnexionsModal}
                 onClose={() => setShowConnexionsModal(false)}
             />
-
-            {showGeminiModal && (
-                <Suspense fallback={null}>
-                    <GeminiAssistantModal
-                        isOpen={showGeminiModal}
-                        onClose={() => {
-                            setShowGeminiModal(false);
-                            setRequete('');
-                        }}
-                        initialQuery={requete}
-                    />
-                </Suspense>
-            )}
         </div>
     );
 };

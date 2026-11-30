@@ -201,4 +201,18 @@ describe('Layout', () => {
         rerender(<Layout {...baseProps} />);
         expect(within(aside).getByLabelText('Mode Couple actif')).toBeInTheDocument();
     });
+
+    it('affiche UN SEUL bouton « Conseiller IA » fixe en bas à droite sur chaque page (absent de la barre latérale)', () => {
+        for (const tab of [Tab.DASHBOARD, Tab.BUDGET, Tab.INVESTMENTS, Tab.FUTURE]) {
+            const { container, unmount } = render(<Layout {...baseProps} activeTab={tab} />);
+            const aside = container.querySelector('aside')!;
+            expect(within(aside).queryByRole('button', { name: /conseiller|assistant/i })).toBeNull();
+            const fab = screen.getByRole('button', { name: 'Ouvrir le conseiller financier Gemini' });
+            expect(fab).toBeInTheDocument();
+            expect(fab.textContent).toContain('Conseiller IA');
+            expect(fab.className).toContain('fixed');
+            expect(fab.className).toContain('right-4');
+            unmount();
+        }
+    });
 });

@@ -4,9 +4,7 @@
 
 import React, { useState } from 'react';
 import { Card } from '../../ui/Card';
-import { Icon } from '../../ui/Icon';
 import { CollapsibleSection } from '../../ui/CollapsibleSection';
-import { GeminiAssistantModal } from '../../aiChat/GeminiAssistantModal';
 import { modelLabelFromId } from '../../../services/aiChat/models';
 import { testerCleApiGemini, type TestCleGeminiResult } from '../../../services/geminiClientAdapter';
 import type { AppState } from '../../../types';
@@ -17,7 +15,6 @@ interface IntegrationsSectionProps {
 }
 
 export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({ apiKeys, setApiKeys }) => {
-  const [assistantOuvert, setAssistantOuvert] = useState(false);
   const [afficherCle, setAfficherCle] = useState(false);
   const [testEnCours, setTestEnCours] = useState(false);
   const [resultatTest, setResultatTest] = useState<TestCleGeminiResult | null>(null);
@@ -141,37 +138,6 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({ apiKey
         </CollapsibleSection>
       </div>
     </Card>
-
-    <Card icon={<Icon name="sparkles" size={18} className="text-repere" />} title="Assistant financier Google Gemini">
-      <div className="space-y-3">
-        <p className="text-meta text-ink-300 leading-relaxed">
-          Interroge directement <strong>Google Gemini 3.8 Flash</strong> (ou <strong>Gemini 4 Argon</strong>) depuis l’accueil ou la barre supérieure pour analyser ton patrimoine net, obtenir ton plan d’action (jour, semaine, mois, année, décennie), optimiser tes cotisations CELI/REER, diagnostiquer ton budget et lire tes relevés PDF ou talons de paie.
-        </p>
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => setAssistantOuvert(true)}
-            className="touch-target px-4 py-2 rounded-full bg-repere-fond text-repere border border-bordure-lien text-xs font-semibold hover:opacity-90 transition-opacity focus-ring inline-flex items-center gap-1.5"
-          >
-            <Icon name="sparkles" size={14} aria-hidden="true" />
-            <span>Ouvrir le conseiller Gemini</span>
-          </button>
-          <a
-            href="https://aistudio.google.com/apikey"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="touch-target px-3.5 py-2 rounded-full bg-surface-douce border border-bordure text-xs text-ink-200 hover:text-ink-50 transition-colors focus-ring inline-flex items-center gap-1.5"
-          >
-            <span>Créer une clé Google AI Studio</span>
-            <span aria-hidden="true">↗</span>
-          </a>
-        </div>
-      </div>
-    </Card>
-
-    {assistantOuvert && (
-      <GeminiAssistantModal isOpen={assistantOuvert} onClose={() => setAssistantOuvert(false)} />
-    )}
     </div>
   );
 };

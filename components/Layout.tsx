@@ -251,16 +251,6 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="flex flex-col gap-2 shrink-0 pt-2 border-t border-bordure">
           <button
             type="button"
-            onClick={() => setShowGeminiModal(true)}
-            title={isSidebarCollapsed ? 'Assistant' : undefined}
-            aria-label="Ouvrir le conseiller financier Gemini"
-            className="touch-target h-10 px-2.5 rounded-xl flex items-center justify-center gap-2 text-meta font-semibold bg-surface-douce border border-bordure text-ink-100 hover:bg-bordure hover:text-ink-50 transition-colors focus-ring"
-          >
-            <Icon name="sparkles" size={15} className="text-repere shrink-0" aria-hidden="true" />
-            <span className={isSidebarCollapsed ? 'sr-only' : 'truncate'}>Assistant</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setShowConnexionsModal(true)}
             title={isSidebarCollapsed ? 'Importer / Synchroniser' : undefined}
             className="touch-target h-10 px-2.5 rounded-xl flex items-center justify-center gap-2 text-meta font-semibold gf-delta-neutral hover:opacity-90 transition-opacity focus-ring"
@@ -586,6 +576,18 @@ export const Layout: React.FC<LayoutProps> = ({
         isOpen={showConnexionsModal}
         onClose={() => setShowConnexionsModal(false)}
       />
+
+      {!showGeminiModal && (
+        <button
+          type="button"
+          onClick={() => setShowGeminiModal(true)}
+          aria-label="Ouvrir le conseiller financier Gemini"
+          className="touch-target min-h-11 fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:right-6 md:bottom-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-surface border border-bordure-champ text-ink-50 hover:bg-surface-douce shadow-lg text-meta font-semibold transition-colors focus-ring cursor-pointer"
+        >
+          <Icon name="sparkles" size={16} className="text-repere shrink-0" aria-hidden="true" />
+          <span>Conseiller IA</span>
+        </button>
+      )}
 
       {showGeminiModal && (
         <Suspense fallback={null}>
