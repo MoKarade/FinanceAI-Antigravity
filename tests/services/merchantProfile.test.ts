@@ -199,3 +199,15 @@ describe('ruleCategorize — contrat public préservé', () => {
         expect(ruleCategorize('MARCHAND INCONNU 123')).toBeNull();
     });
 });
+
+describe('merchantKey — normalisation QC/CA sans collisions', () => {
+    it('retire les préfixes bancaires et processeurs sans écraser ASSURANCE ni fusionner les marchands', () => {
+        expect(merchantKey('PRELEVEMENT AUTOMATIQUE HYDRO QUEBEC')).toBe('HYDRO QUEBEC');
+        expect(merchantKey('PAIEMENT AUTOMATIQUE BELL CANADA')).toBe('BELL CANADA');
+        expect(merchantKey('PAYPAL *SPOTIFY')).toBe('SPOTIFY');
+        expect(merchantKey('SQ *GYM MONTREAL')).toBe('GYM MONTREAL');
+        expect(merchantKey('ASSURANCE AUTO')).not.toBe(merchantKey('ASSURANCE HABITATION'));
+        expect(merchantKey('ASSURANCE AUTO')).toBe('ASSURANCE AUTO');
+        expect(isGenericBankingChannelKey(merchantKey('VIREMENT INTERAC'))).toBe(true);
+    });
+});

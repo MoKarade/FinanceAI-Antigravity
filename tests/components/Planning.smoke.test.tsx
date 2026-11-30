@@ -129,4 +129,33 @@ describe('Planning — Charges fixes et abonnements épurés', () => {
         expect(useFinanceStore.getState().subscriptions).toEqual([]);
         expect(useFinanceStore.getState().dismissedSubscriptions).toEqual([]);
     });
+
+    it('ouvre le panneau « Chercher et récupérer mes charges », trouve une dépense par montant et restaure une charge écartée', () => {
+        act(() => {
+            useFinanceStore.getState().setAppState({
+                subscriptions: [],
+                dismissedSubscriptions: ['spotify'],
+            });
+        });
+
+        const transactions: Transaction[] = [
+            recentTx(1, 3, 'BELL FIBRE', -85, 'Logement'),
+            { ...recentTx(2, 4, 'Virement Interac', -1600, 'Logement'), isTransfer: true },
+        ];
+
+        render(<Planning transactions={transactions} />);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Chercher mes charges' }));
+        expect(screen.getByText('Chercher et récupérer mes charges')).toBeInTheDocument();
+
+        // Recherche directe par montant 1600 et suivi en 1 clic
+        const searchInput = screen.getByLabelText(/Chercher une transaction par marchand/i);
+        fireEvent.change(searchInput, { target: { value: '1600' } });
+        fireEvent.click(screen.getAllByRole('button', { name: /Suivre Virement Interac/i })[0]);
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.averageAmount === 1600)).toBe(true);
+
+        // Restaure toutes les charges écartées
+        fireEvent.click(screen.getByRole('button', { name: 'Tout restaurer' }));
+        expect(useFinanceStore.getState().dismissedSubscriptions).toEqual([]);
+    });
 });

@@ -6,19 +6,22 @@ import { Card } from './ui/Card';
 import { Icon, type IconName } from './ui/Icon';
 import { PrivateAmount } from './ui/PrivateAmount';
 import { ConfirmModal } from './ui/ConfirmModal';
-import { merchantKey } from '../services/transactions/merchantProfile';
+import { isGenericBankingChannelKey, merchantKey } from '../services/transactions/merchantProfile';
 import {
+    billDismissKey,
     buildMonthlyBillTimeline,
     classifyRecurringKind,
     computeRecurringBillMonthSummary,
     detectRecurringBills,
     findInactivePinnedBills,
     inferCadenceFromItem,
+    isBillDismissed,
     reconcileRecurringBills,
     recurringBillKey,
     type DetectedRecurringBill,
     type MonthlyBillOccurrence,
     type RecurringCadence,
+    type RecurringSuggestion,
 } from '../services/recurringBills';
 import { showToast } from './ui/Toast';
 import { formatCAD, formatPercent } from '../utils/format';
@@ -27,11 +30,10 @@ import { useFinanceStore } from '../store/useFinanceStore';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
 import {
     addSubscription,
+    computeYearlyCost,
     dismissSubscription,
     isPinned,
-    mergeSubscriptions,
     monthlyEquivalent,
-    removeSubscription,
     restoreSubscription,
     subscriptionKey,
     totalYearlyCost,
@@ -39,6 +41,7 @@ import {
 } from '../utils/subscriptions';
 import { BillRowEditor } from './planning/BillRowEditor';
 import { AddRecurringPanel } from './planning/AddRecurringPanel';
+import { DiscoverBillsPanel, type DiscoverScanStats } from './planning/DiscoverBillsPanel';
 
 const subIcon = (payee: string): IconName => {
     const p = (payee || '').toLowerCase();
@@ -89,6 +92,8 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
     const [currentDate, setCurrentDate] = useState(() => new Date(refDate.getFullYear(), refDate.getMonth(), 1));
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
     const [showAddPanel, setShowAddPanel] = useState(false);
+    const [showDiscoverPanel, setShowDiscoverPanel] = useState(false);
+    const [lastScanStats, setLastScanStats] = useState<DiscoverScanStats | null>(null);
     const [confirmClearAll, setConfirmClearAll] = useState(false);
 
     const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
@@ -125,7 +130,30 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
     );
 
     const activeSubs = useMemo(() => {
-        const merged = mergeSubscriptions(pinnedSubs, detectedBills, dismissedSubs);
+        const keptPinned = pinnedSubs.filter((p) => !isBillDismissed(dismissedSubs, p));
+        const seen = new Set<string>();
+        for (const p of keptPinned) {
+            const bKey = recurringBillKey(p);
+            if (bKey) seen.add(bKey);
+            const src = (p.sourceKey ?? '').trim().toLowerCase();
+            if (src) seen.add(src);
+            if (!isGenericBankingChannelKey(merchantKey(p.payee))) {
+                const sk = subscriptionKey(p);
+                if (sk) seen.add(sk);
+            }
+        }
+        const extraDetected = detectedBills.filter((d) => {
+            if (isBillDismissed(dismissedSubs, d)) return false;
+            const bKey = recurringBillKey(d);
+            if (bKey && seen.has(bKey)) return false;
+            const src = (d.sourceKey ?? '').trim().toLowerCase();
+            if (src && seen.has(src)) return false;
+            if (!isGenericBankingChannelKey(merchantKey(d.payee)) && seen.has(subscriptionKey(d))) {
+                return false;
+            }
+            return true;
+        });
+        const merged = [...keptPinned, ...extraDetected];
         return merged.map((sub) => {
             if ('paidThisMonth' in sub && 'cadence' in sub) {
                 return sub as DetectedRecurringBill;
@@ -213,12 +241,19 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
     };
 
     const handleSearchAndReconcile = useCallback(() => {
+        setShowDiscoverPanel(true);
         if (transactions.length === 0) {
+            setLastScanStats(null);
             showToast("Importe d'abord tes transactions pour détecter tes charges réelles.", 'info');
             return;
         }
         const res = reconcileRecurringBills(transactions, pinnedSubs, dismissedSubs, refDate);
         setAppState({ subscriptions: res.nextPinned });
+        setLastScanStats({
+            found: res.newlyFound.length,
+            removed: res.removedInactive.length,
+            updated: res.updatedCount,
+        });
         setExpandedKey(null);
 
         const parts: string[] = [];
@@ -235,7 +270,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
             /* NOMBRE-NON-MONETAIRE : nombre de charges actives */
             showToast(`Tout est déjà à jour (${res.nextPinned.length} charge(s) active(s)).`, 'info');
         } else {
-            showToast('Aucune charge récurrente détectée dans tes transactions.', 'info');
+            showToast('Utilise la recherche ci-dessous pour retrouver une charge précise.', 'info');
         }
     }, [transactions, pinnedSubs, dismissedSubs, refDate, setAppState]);
 
@@ -262,20 +297,37 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
     }, [pinnedSubs, setAppState, isPrivacyMode]);
 
     const handleUnpinSub = useCallback((sub: RecurringItem) => {
+        const bKey = recurringBillKey(sub);
         const key = subscriptionKey(sub);
         const src = sub.sourceKey?.trim().toLowerCase();
-        let next = removeSubscription(pinnedSubs, key);
-        if (src) next = removeSubscription(next, src);
+        const mGeneric = isGenericBankingChannelKey(merchantKey(sub.payee));
+        const next = pinnedSubs.filter((p) => {
+            if (bKey && recurringBillKey(p) === bKey) return false;
+            if (!mGeneric && subscriptionKey(p) === key) return false;
+            if (src && (p.sourceKey ?? '').trim().toLowerCase() === src) return false;
+            return true;
+        });
         setAppState({ subscriptions: next });
     }, [pinnedSubs, setAppState]);
 
     const handleDismissSub = useCallback((sub: RecurringItem) => {
+        const dKey = billDismissKey(sub);
         const key = subscriptionKey(sub);
+        const bKey = recurringBillKey(sub);
         const src = sub.sourceKey?.trim().toLowerCase();
-        let nextPinned = removeSubscription(pinnedSubs, key);
-        if (src) nextPinned = removeSubscription(nextPinned, src);
+        const srcSafe = src && !isGenericBankingChannelKey(merchantKey(src)) ? src : '';
+        const mGeneric = isGenericBankingChannelKey(merchantKey(sub.payee));
+        const nextPinned = pinnedSubs.filter((p) => {
+            if (bKey && recurringBillKey(p) === bKey) return false;
+            if (!mGeneric && subscriptionKey(p) === key) return false;
+            if (src && (p.sourceKey ?? '').trim().toLowerCase() === src) return false;
+            return true;
+        });
         setAppState({
-            dismissedSubscriptions: dismissSubscription(dismissedSubs, sub),
+            dismissedSubscriptions: dismissSubscription(dismissedSubs, {
+                payee: dKey,
+                ...(srcSafe ? { sourceKey: srcSafe } : {}),
+            }),
             subscriptions: nextPinned,
         });
         setExpandedKey(null);
@@ -300,9 +352,54 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
         showToast(`« ${maskPayee(item.payee, isPrivacyMode)} » ajouté.`, 'success');
     }, [pinnedSubs, dismissedSubs, setAppState, isPrivacyMode]);
 
+    const handleFollowSuggestion = useCallback((s: RecurringSuggestion) => {
+        const yearlyCost = s.yearlyCost > 0 ? s.yearlyCost : computeYearlyCost(s.amount, s.cadence);
+        const sourceKey = recurringBillKey({ payee: s.payee, averageAmount: s.amount });
+        const newItem: RecurringItem = {
+            payee: s.payee,
+            averageAmount: s.amount,
+            yearlyCost,
+            category: s.category || 'Autre',
+            dayOfMonth: s.dayOfMonth || 1,
+            lastDate: s.date,
+            kind: s.kind,
+            cadence: s.cadence,
+            sourceKey,
+        };
+        const dKey = billDismissKey(newItem);
+        const sKey = subscriptionKey(newItem);
+        const mGeneric = isGenericBankingChannelKey(merchantKey(s.payee));
+        const nextDismissed = dismissedSubs.filter((k) => {
+            const norm = k.trim().toLowerCase();
+            if (norm === dKey || norm === sourceKey) return false;
+            if (!mGeneric && norm === sKey) return false;
+            return true;
+        });
+        setAppState({
+            subscriptions: upsertSubscription(pinnedSubs, newItem, sourceKey),
+            dismissedSubscriptions: nextDismissed,
+        });
+        setExpandedKey(stableBillId(newItem));
+        showToast(`« ${maskPayee(newItem.payee, isPrivacyMode)} » suivi dans tes charges.`, 'success');
+    }, [pinnedSubs, dismissedSubs, setAppState, isPrivacyMode]);
+
     const handleRestoreSub = useCallback((key: string) => {
         setAppState({ dismissedSubscriptions: restoreSubscription(dismissedSubs, key) });
     }, [dismissedSubs, setAppState]);
+
+    const handleRestoreAllDismissed = useCallback(() => {
+        const res = reconcileRecurringBills(transactions, pinnedSubs, [], refDate);
+        setAppState({
+            dismissedSubscriptions: [],
+            subscriptions: res.nextPinned,
+        });
+        setLastScanStats({
+            found: res.newlyFound.length,
+            removed: res.removedInactive.length,
+            updated: res.updatedCount,
+        });
+        showToast('Toutes les charges écartées ont été restaurées.', 'success');
+    }, [transactions, pinnedSubs, refDate, setAppState]);
 
     const focusBillFromTimeline = useCallback((billKey: string) => {
         setExpandedKey(billKey);
@@ -557,6 +654,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                     <div className="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
+                            aria-expanded={showDiscoverPanel}
                             onClick={handleSearchAndReconcile}
                             className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
                         >
@@ -630,6 +728,21 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                 </div>
             </section>
 
+            {showDiscoverPanel && (
+                <DiscoverBillsPanel
+                    transactions={transactions}
+                    activeBills={activeSubs}
+                    dismissedKeys={dismissedSubs}
+                    refDate={refDate}
+                    isPrivacyMode={isPrivacyMode}
+                    scanStats={lastScanStats}
+                    onFollowSuggestion={handleFollowSuggestion}
+                    onRestoreDismissed={handleRestoreSub}
+                    onRestoreAllDismissed={handleRestoreAllDismissed}
+                    onClose={() => setShowDiscoverPanel(false)}
+                />
+            )}
+
             {showAddPanel && (
                 <AddRecurringPanel
                     todayIso={todayIso}
@@ -695,26 +808,29 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                         </>
                     )}
 
-                    {dismissedSubs.length > 0 && (
+                    {!showDiscoverPanel && dismissedSubs.length > 0 && (
                         <details className="gf-terminal-card rounded-card border border-bordure bg-surface px-4 py-2.5 text-tiny text-ink-400">
                             <summary className="cursor-pointer touch-target min-h-11 focus-ring rounded-sm inline-flex items-center">
                                 {/* NOMBRE-NON-MONETAIRE : nombre d'éléments écartés */}
                                 {dismissedSubs.length} élément(s) écarté(s) ou annulé(s)
                             </summary>
                             <ul className="mt-2 space-y-1.5 pb-1">
-                                {dismissedSubs.map((key) => (
-                                    <li key={key} className="gf-row flex items-center justify-between gap-2 px-2 py-1 rounded-lg">
-                                        <PrivateText className="text-ink-300 truncate">{key}</PrivateText>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleRestoreSub(key)}
-                                            aria-label={`Réafficher ${maskPayee(key, isPrivacyMode)} dans les abonnements détectés`}
-                                            className="touch-target min-h-11 text-tiny text-ink-300 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-surface-douce focus-ring"
-                                        >
-                                            Réafficher
-                                        </button>
-                                    </li>
-                                ))}
+                                {dismissedSubs.map((key) => {
+                                    const label = (key.split('|')[0] ?? key).trim() || key;
+                                    return (
+                                        <li key={key} className="gf-row flex items-center justify-between gap-2 px-2 py-1 rounded-lg">
+                                            <PrivateText className="text-ink-300 truncate">{label}</PrivateText>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRestoreSub(key)}
+                                                aria-label={`Réafficher ${maskPayee(label, isPrivacyMode)} dans les abonnements détectés`}
+                                                className="touch-target min-h-11 text-tiny text-ink-300 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-surface-douce focus-ring"
+                                            >
+                                                Réafficher
+                                            </button>
+                                        </li>
+                                    );
+                                })}
                             </ul>
                         </details>
                     )}

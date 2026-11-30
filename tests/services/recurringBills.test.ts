@@ -1,14 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import {
+    billDismissKey,
     buildMonthlyBillTimeline,
     classifyRecurringKind,
     computeRecurringBillMonthSummary,
     detectRecurringBills,
     findInactivePinnedBills,
     findMatchingBillHistory,
+    findRecurringSuggestions,
+    isBillDismissed,
     occurrencesInCalendarMonth,
     reconcileRecurringBills,
     recurringBillKey,
+    searchTransactionsForRecurring,
 } from '../../services/recurringBills';
 import type { RecurringItem, Transaction } from '../../types';
 
@@ -276,5 +280,46 @@ describe('recurringBills — détection précise des charges fixes et abonnement
         expect(res.nextPinned.find((p) => p.payee === 'SPOTIFY')?.averageAmount).toBe(14);
         expect(res.nextPinned.some((p) => p.payee === 'ASSURANCE NEUVE')).toBe(true);
         expect(res.nextPinned.some((p) => p.payee === 'LOYER')).toBe(true);
+    });
+
+    it('détecte les libellés QC avec préfixes, dates ISO horodatées, virements de loyer et ancrage sur la dernière transaction', () => {
+        // refDate volontairement 45 jours après le dernier relevé importé (test de non-fausse inactivité)
+        const refDate = new Date(2026, 11, 20, 12, 0);
+        const loyer1 = { ...tx(1, '2026-10-01T10:15:00.000Z', 'Virement Interac', -1600, 'Logement'), isTransfer: true };
+        const loyer2 = { ...tx(2, '2026-11-01T09:00:00.000Z', 'Virement Interac', -1600, 'Logement'), isTransfer: true };
+        const transfertInterne = { ...tx(3, '2026-10-05', 'VIREMENT ENTRE COMPTES EPARGNE', -500, 'Transfert'), isTransfer: true };
+        const transfertInterne2 = { ...tx(4, '2026-11-05', 'VIREMENT ENTRE COMPTES EPARGNE', -500, 'Transfert'), isTransfer: true };
+        const hydro1 = tx(5, '2026-10-06T12:00:00Z', 'PRÉLÈVEMENT AUTOMATIQUE HYDRO QUÉBEC', -115, 'Énergie');
+        const hydro2 = tx(6, '2026-11-06T12:00:00Z', 'PRÉLÈVEMENT AUTOMATIQUE HYDRO QUÉBEC', -115, 'Énergie');
+        const bell1 = tx(7, '2026-10-12', 'PAIEMENT AUTOMATIQUE BELL', -72, 'Abonnements');
+        const bell2 = tx(8, '2026-11-12', 'PAIEMENT AUTOMATIQUE BELL', -72, 'Abonnements');
+
+        const bills = detectRecurringBills(
+            [loyer1, loyer2, transfertInterne, transfertInterne2, hydro1, hydro2, bell1, bell2],
+            refDate,
+        );
+        expect(bills.some((b) => b.payee === 'Virement Interac' && b.averageAmount === 1600)).toBe(true);
+        expect(bills.some((b) => b.payee.includes('HYDRO'))).toBe(true);
+        expect(bills.some((b) => b.payee.includes('BELL'))).toBe(true);
+        expect(bills.some((b) => b.payee.includes('EPARGNE'))).toBe(false);
+    });
+
+    it('isole les canaux génériques par tranche de montant au refus et permet suggestions + recherche directe', () => {
+        const refDate = new Date(2026, 10, 20, 12, 0);
+        const loyerInterac = { ...tx(1, '2026-11-01', 'Virement Interac', -1600, 'Logement'), isTransfer: true };
+        const petitInterac = { ...tx(2, '2026-11-05', 'Virement Interac', -40, 'Autre'), isTransfer: true };
+        const bellRecent = tx(3, '2026-11-14', 'BELL INTERNET', -79.99, 'Internet');
+
+        const dismissed = [billDismissKey({ payee: 'Virement Interac', averageAmount: 40 })];
+        expect(isBillDismissed(dismissed, { payee: 'Virement Interac', averageAmount: 40 })).toBe(true);
+        expect(isBillDismissed(dismissed, { payee: 'Virement Interac', averageAmount: 1600 })).toBe(false);
+
+        const suggestions = findRecurringSuggestions([loyerInterac, petitInterac, bellRecent], [], dismissed, refDate, 10);
+        expect(suggestions.some((s) => s.payee === 'BELL INTERNET')).toBe(true);
+
+        const search1600 = searchTransactionsForRecurring([loyerInterac, petitInterac, bellRecent], '1600', refDate, 10);
+        expect(search1600.some((s) => s.amount === 1600)).toBe(true);
+        const searchBell = searchTransactionsForRecurring([loyerInterac, petitInterac, bellRecent], 'bell', refDate, 10);
+        expect(searchBell.some((s) => s.payee === 'BELL INTERNET')).toBe(true);
     });
 });
