@@ -171,8 +171,12 @@ let hubCertCache = null;
 let hubAdcCache = null;
 let cachedOwnerUid = null;
 const HUB_FINTABLE_CACHE_TTL_MS = 2 * 60_000;
+const HUB_FINTABLE_TX_TTL_MS = 60_000;
+const HUB_FIRESTORE_CACHE_TTL_MS = 5 * 60_000;
 let hubLivePortfolioCache = null;
 let hubLiveBankCache = { fetchedAt: 0, value: null };
+let hubLiveTxCache = { fetchedAt: 0, value: null };
+let hubFirestoreCache = { fetchedAt: 0, extracted: null, updatedAt: null };
 
 /** Tests uniquement. */
 export function reinitialiserLimites() {
@@ -185,6 +189,8 @@ export function reinitialiserLimites() {
     cachedOwnerUid = null;
     hubLivePortfolioCache = null;
     hubLiveBankCache = { fetchedAt: 0, value: null };
+    hubLiveTxCache = { fetchedAt: 0, value: null };
+    hubFirestoreCache = { fetchedAt: 0, extracted: null, updatedAt: null };
     resetMcpTestState();
 }
 
@@ -1203,6 +1209,127 @@ async function recupererLiquiditesFintableHub(fintableToken, fxRates, fetchFn, n
     return result;
 }
 
+function normaliserLibelleTxHub(raw) {
+    return String(raw ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function libellesCorrespondentHub(a, b) {
+    const na = normaliserLibelleTxHub(a);
+    const nb = normaliserLibelleTxHub(b);
+    if (!na || !nb) return false;
+    if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+    const tokensA = na.split(' ').filter((t) => t.length >= 4);
+    return tokensA.some((tok) => nb.includes(tok));
+}
+
+async function recupererTransactionsFintableHub(fintableToken, fetchFn, nowMs, signal, useCache = true) {
+    if (typeof fintableToken !== 'string' || !fintableToken.trim()) return null;
+    if (useCache && hubLiveTxCache.value && nowMs - hubLiveTxCache.fetchedAt < HUB_FINTABLE_TX_TTL_MS) {
+        return hubLiveTxCache.value;
+    }
+
+    const fromDate = shiftDateKeyHub(datesTorontoHub(nowMs).today, -95);
+    const collected = [];
+    let cursor = '';
+
+    try {
+        for (let page = 0; page < 4; page++) {
+            const url = new URL('https://fintable.io/api/v2/transactions');
+            url.searchParams.set('from_date', fromDate);
+            url.searchParams.set('limit', '200');
+            if (cursor) url.searchParams.set('cursor', cursor);
+
+            const reqSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000);
+            const resp = await fetchFn(url.toString(), {
+                method: 'GET',
+                headers: { authorization: `Bearer ${fintableToken.trim()}`, accept: 'application/json' },
+                signal: reqSignal,
+                redirect: 'error',
+            });
+            if (!resp.ok) break;
+            const body = await resp.json();
+            const items = Array.isArray(body?.data) ? body.data : Array.isArray(body?.transactions) ? body.transactions : [];
+            for (const row of items) {
+                if (!row || typeof row !== 'object') continue;
+                const d = typeof row.date === 'string' ? row.date.slice(0, 10) : '';
+                const amt = Number(row.amount);
+                if (!DATE_CLE_RE.test(d) || !Number.isFinite(amt)) continue;
+                const rowId = row.id !== undefined && row.id !== null ? String(row.id) : '';
+                const rawPayee = String(row.merchant_name || row.payee || row.description || 'Opération bancaire').trim();
+                const rawCur = typeof row.currency === 'string' && row.currency.trim() ? row.currency.trim().toUpperCase() : 'CAD';
+                const rawCat = typeof row.category === 'string' && row.category.trim() ? row.category.trim() : null;
+                collected.push({
+                    id: rowId ? `ft_${rowId}` : `ft_${d}_${collected.length}`,
+                    fintableId: rowId,
+                    date: d,
+                    payee: rawPayee,
+                    amount: amt,
+                    currency: rawCur,
+                    category: rawCat,
+                    accountId: row.account_id ?? null,
+                    isTransfer: false,
+                    isVerified: false,
+                    status: 'fintable_live',
+                    source: 'fintable_live',
+                });
+            }
+            const nextCursor = typeof body?.next_cursor === 'string' ? body.next_cursor.trim() : '';
+            if (!nextCursor) break;
+            cursor = nextCursor;
+        }
+    } catch {
+        return hubLiveTxCache.value ?? null;
+    }
+
+    if (collected.length > 0 && useCache) {
+        hubLiveTxCache = { fetchedAt: nowMs, value: collected };
+    }
+    return collected.length > 0 ? collected : (hubLiveTxCache.value ?? null);
+}
+
+function fusionnerTransactionsFintableHub(firestoreTxs, fintableTxs, accounts) {
+    const base = Array.isArray(firestoreTxs) ? [...firestoreTxs] : [];
+    if (!Array.isArray(fintableTxs) || fintableTxs.length === 0) {
+        return base.sort((a, b) => String(b?.date ?? '').localeCompare(String(a?.date ?? '')));
+    }
+
+    const accNameById = new Map();
+    for (const acc of Array.isArray(accounts) ? accounts : []) {
+        if (acc?.id && acc?.name) accNameById.set(String(acc.id), String(acc.name));
+    }
+
+    const seenIds = new Set();
+    const payeesByDateAmt = new Map();
+    for (const tx of base) {
+        if (!tx || typeof tx !== 'object') continue;
+        if (tx.id !== undefined && tx.id !== null) seenIds.add(String(tx.id));
+        if (tx.fintableId) seenIds.add(String(tx.fintableId));
+        const d = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
+        const cents = Number.isFinite(Number(tx.amount)) ? Math.round(Number(tx.amount) * 100) : null;
+        if (DATE_CLE_RE.test(d) && cents !== null) {
+            const key = `${d}|${cents}`;
+            const list = payeesByDateAmt.get(key) ?? [];
+            list.push(tx.payee ?? '');
+            payeesByDateAmt.set(key, list);
+        }
+    }
+
+    for (const ft of fintableTxs) {
+        if (seenIds.has(ft.id) || (ft.fintableId && seenIds.has(ft.fintableId))) continue;
+        const cents = Math.round(ft.amount * 100);
+        const key = `${ft.date}|${cents}`;
+        const existingPayees = payeesByDateAmt.get(key) ?? [];
+        if (existingPayees.some((p) => libellesCorrespondentHub(p, ft.payee))) continue;
+        seenIds.add(ft.id);
+        base.push({
+            ...ft,
+            accountName: ft.accountId ? (accNameById.get(String(ft.accountId)) ?? null) : null,
+        });
+    }
+
+    return base.sort((a, b) => String(b?.date ?? '').localeCompare(String(a?.date ?? '')));
+}
+
 function analyserPortefeuilleHub(assets, fxRates, today) {
     if (!Array.isArray(assets) || assets.length === 0) {
         return { highlight: null, alerts: [] };
@@ -1516,6 +1643,7 @@ function analyserActiviteFinance(extracted, today, weekStart, month) {
         for (const tx of transactions) {
             if (!tx || typeof tx !== 'object' || tx.isDuplicate || tx.isTransfer) continue;
             const alreadyValidated =
+                tx.source === 'fintable_live' ||
                 Boolean(tx.isVerified) ||
                 tx.status === 'manual' ||
                 (tx.id !== undefined && tx.id !== null && reviewedSet.has(String(tx.id)));
@@ -1759,10 +1887,23 @@ function payloadCoutsVideFinance() {
     };
 }
 
+function clonerExtractedHub(src) {
+    if (!src) return null;
+    return {
+        ...src,
+        byDay: src.byDay ? { ...src.byDay } : {},
+        transactions: Array.isArray(src.transactions) ? [...src.transactions] : [],
+        reviewedIds: Array.isArray(src.reviewedIds) ? [...src.reviewedIds] : [],
+        budgetItems: Array.isArray(src.budgetItems) ? [...src.budgetItems] : [],
+        assets: Array.isArray(src.assets) ? [...src.assets] : [],
+        fxRates: src.fxRates ? { ...src.fxRates } : {},
+    };
+}
+
 async function chargerWorkspaceFinanceLiveHub(opts, forceRefresh, signal) {
     const ownerEmail = obtenirHubpersoOwnerEmail(opts);
     const firestoreBase = obtenirFinanceaiFirestoreBase(opts);
-    if (!firestoreBase) {
+    if (!firestoreBase && !opts.fintableToken) {
         const err = new Error('service_not_configured');
         err.code = 'service_not_configured';
         throw err;
@@ -1770,56 +1911,109 @@ async function chargerWorkspaceFinanceLiveHub(opts, forceRefresh, signal) {
 
     const fetchFn = opts.fetchImpl ?? fetch;
     const nowMs = (opts.now ?? Date.now)();
-    const adcToken = await obtenirJetonAdc(fetchFn, nowMs, signal);
-    const fsHeaders = { authorization: `Bearer ${adcToken}`, 'content-type': 'application/json' };
+    const reqSignal = (ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
 
-    if (!cachedOwnerUid) {
-        const qRep = await fetchFn(`${firestoreBase}:runQuery`, {
-            method: 'POST',
-            headers: fsHeaders,
-            body: JSON.stringify({
-                structuredQuery: {
-                    from: [{ collectionId: 'users' }],
-                    where: {
-                        fieldFilter: {
-                            field: { fieldPath: 'email' },
-                            op: 'EQUAL',
-                            value: { stringValue: ownerEmail },
+    let extracted = null;
+    let updatedAt = null;
+    let firestoreQuotaLimited = false;
+
+    if (
+        !opts.fetchImpl &&
+        hubFirestoreCache.extracted &&
+        nowMs - hubFirestoreCache.fetchedAt < HUB_FIRESTORE_CACHE_TTL_MS
+    ) {
+        extracted = clonerExtractedHub(hubFirestoreCache.extracted);
+        updatedAt = hubFirestoreCache.updatedAt;
+    } else if (firestoreBase) {
+        try {
+            const adcToken = await obtenirJetonAdc(fetchFn, nowMs, reqSignal(DELAI_AMONT_MS));
+            const fsHeaders = { authorization: `Bearer ${adcToken}`, 'content-type': 'application/json' };
+
+            if (!cachedOwnerUid) {
+                const qRep = await fetchFn(`${firestoreBase}:runQuery`, {
+                    method: 'POST',
+                    headers: fsHeaders,
+                    body: JSON.stringify({
+                        structuredQuery: {
+                            from: [{ collectionId: 'users' }],
+                            where: {
+                                fieldFilter: {
+                                    field: { fieldPath: 'email' },
+                                    op: 'EQUAL',
+                                    value: { stringValue: ownerEmail },
+                                },
+                            },
+                            select: { fields: [{ fieldPath: 'uid' }] },
+                            limit: 1,
                         },
-                    },
-                    select: { fields: [{ fieldPath: 'uid' }] },
-                    limit: 1,
+                    }),
+                    signal: reqSignal(DELAI_AMONT_MS),
+                });
+                if (!qRep.ok) throw new Error(`runQuery HTTP ${qRep.status}`);
+                const rows = await qRep.json();
+                const doc = Array.isArray(rows) ? rows[0]?.document : null;
+                const resolved = doc?.fields?.uid?.stringValue ?? doc?.name?.split('/').pop() ?? null;
+                if (!resolved || !/^[a-zA-Z0-9_-]{1,128}$/.test(resolved)) {
+                    return null;
+                }
+                cachedOwnerUid = resolved;
+            }
+
+            const wRep = await fetchFn(
+                `${firestoreBase}/workspaces/${encodeURIComponent(cachedOwnerUid)}?mask.fieldPaths=statePayload&mask.fieldPaths=updatedAt`,
+                {
+                    method: 'GET',
+                    headers: { authorization: `Bearer ${adcToken}` },
+                    signal: reqSignal(DELAI_AMONT_MS),
                 },
-            }),
-            signal: AbortSignal.any([signal, AbortSignal.timeout(DELAI_AMONT_MS)]),
-        });
-        if (!qRep.ok) throw new Error(`runQuery HTTP ${qRep.status}`);
-        const rows = await qRep.json();
-        const doc = Array.isArray(rows) ? rows[0]?.document : null;
-        const resolved = doc?.fields?.uid?.stringValue ?? doc?.name?.split('/').pop() ?? null;
-        if (!resolved || !/^[a-zA-Z0-9_-]{1,128}$/.test(resolved)) {
-            return null;
+            );
+            if (wRep.status === 404) return null;
+            if (!wRep.ok) throw new Error(`workspace HTTP ${wRep.status}`);
+
+            const wDoc = await wRep.json();
+            extracted = extraireCoutsDepuisStatePayload(wDoc?.fields?.statePayload);
+            if (extracted.transactionsSharded) {
+                const sharded = await chargerTransactionsMensuellesHub(firestoreBase, cachedOwnerUid, adcToken, fetchFn, reqSignal(DELAI_AMONT_MS));
+                extracted.transactions = [...sharded, ...(Array.isArray(extracted.transactions) ? extracted.transactions : [])];
+            }
+            const updatedAtRaw = wDoc?.fields?.updatedAt?.timestampValue ?? wDoc?.updateTime ?? null;
+            updatedAt = typeof updatedAtRaw === 'string' && !Number.isNaN(Date.parse(updatedAtRaw))
+                ? new Date(updatedAtRaw).toISOString()
+                : null;
+            if (!opts.fetchImpl) {
+                hubFirestoreCache = { fetchedAt: nowMs, extracted: clonerExtractedHub(extracted), updatedAt };
+            }
+        } catch (err) {
+            if (!opts.fetchImpl && hubFirestoreCache.extracted) {
+                extracted = clonerExtractedHub(hubFirestoreCache.extracted);
+                updatedAt = hubFirestoreCache.updatedAt;
+                firestoreQuotaLimited = true;
+            } else if (opts.fintableToken) {
+                extracted = {
+                    totalUsd: null,
+                    byDay: {},
+                    transactions: [],
+                    reviewedIds: [],
+                    budgetItems: [],
+                    transactionsSharded: false,
+                    assets: [],
+                    assetsCount: null,
+                    fxRates: {},
+                    initialBalances: null,
+                    retirementGoal: null,
+                    projection: null,
+                    fintableSyncAt: null,
+                };
+                firestoreQuotaLimited = true;
+            } else {
+                throw err;
+            }
         }
-        cachedOwnerUid = resolved;
     }
 
-    const wRep = await fetchFn(
-        `${firestoreBase}/workspaces/${encodeURIComponent(cachedOwnerUid)}?mask.fieldPaths=statePayload&mask.fieldPaths=updatedAt`,
-        {
-            method: 'GET',
-            headers: { authorization: `Bearer ${adcToken}` },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(DELAI_AMONT_MS)]),
-        },
-    );
-    if (wRep.status === 404) return null;
-    if (!wRep.ok) throw new Error(`workspace HTTP ${wRep.status}`);
+    if (!extracted) return null;
+    extracted.firestoreQuotaLimited = firestoreQuotaLimited;
 
-    const wDoc = await wRep.json();
-    const extracted = extraireCoutsDepuisStatePayload(wDoc?.fields?.statePayload);
-    if (extracted.transactionsSharded) {
-        const sharded = await chargerTransactionsMensuellesHub(firestoreBase, cachedOwnerUid, adcToken, fetchFn, signal);
-        extracted.transactions = [...sharded, ...(Array.isArray(extracted.transactions) ? extracted.transactions : [])];
-    }
     if (Array.isArray(extracted.assets) && extracted.assets.length > 0) {
         const enriched = await enrichirPortefeuilleLiveHub(
             extracted.assets,
@@ -1832,22 +2026,27 @@ async function chargerWorkspaceFinanceLiveHub(opts, forceRefresh, signal) {
         extracted.assets = enriched.assets;
         extracted.fxRates = enriched.fxRates;
     }
+
     const hasManualCash = extracted.projection?.useManualBalances === true && Number.isFinite(Number(extracted.projection?.manualCash));
-    if (opts.fintableToken && !hasManualCash) {
-        const liveBank = await recupererLiquiditesFintableHub(
-            opts.fintableToken,
-            extracted.fxRates,
-            fetchFn,
-            nowMs,
-            signal,
-            !opts.fetchImpl && !forceRefresh,
-        );
+    const useFintableCache = !opts.fetchImpl && !forceRefresh;
+    if (opts.fintableToken) {
+        const [liveBank, liveTxs] = await Promise.all([
+            hasManualCash
+                ? Promise.resolve(null)
+                : recupererLiquiditesFintableHub(opts.fintableToken, extracted.fxRates, fetchFn, nowMs, signal, useFintableCache),
+            recupererTransactionsFintableHub(opts.fintableToken, fetchFn, nowMs, signal, useFintableCache),
+        ]);
         if (liveBank) extracted.liveBank = liveBank;
+        if (Array.isArray(liveTxs) && liveTxs.length > 0) {
+            extracted.transactions = fusionnerTransactionsFintableHub(extracted.transactions, liveTxs, liveBank?.accounts);
+        }
+        if (liveBank || (Array.isArray(liveTxs) && liveTxs.length > 0)) {
+            const liveIso = new Date(nowMs).toISOString();
+            extracted.fintableLiveUpdatedAt = liveIso;
+            if (!updatedAt || liveIso > updatedAt) updatedAt = liveIso;
+        }
     }
-    const updatedAtRaw = wDoc?.fields?.updatedAt?.timestampValue ?? wDoc?.updateTime ?? null;
-    const updatedAt = typeof updatedAtRaw === 'string' && !Number.isNaN(Date.parse(updatedAtRaw))
-        ? new Date(updatedAtRaw).toISOString()
-        : null;
+
     const { today, month, weekStart } = datesTorontoHub(nowMs);
     const summary = analyserActiviteFinance(extracted, today, weekStart, month);
     return { extracted, updatedAt, nowMs, summary, today, weekStart, month };

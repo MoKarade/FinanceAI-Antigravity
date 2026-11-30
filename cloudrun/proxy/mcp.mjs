@@ -262,8 +262,16 @@ async function executerOutilFinance(name, args, ctx) {
         const cashMetric = summary?.highlights?.find((h) => h.label === 'Liquidités (banque)') ?? null;
         const portfolioMetric = summary?.highlights?.find((h) => h.label === 'Placements') ?? null;
         const futureMetric = summary?.highlights?.find((h) => h.label === 'Impact avenir') ?? null;
+        const txs = Array.isArray(extracted.transactions) ? extracted.transactions : [];
+        const latestTransactionDate = txs
+            .map((t) => (typeof t?.date === 'string' ? t.date.slice(0, 10) : ''))
+            .filter(Boolean)
+            .sort()
+            .pop() ?? null;
         return {
             updatedAt,
+            latestTransactionDate,
+            firestoreQuotaLimited: Boolean(extracted.firestoreQuotaLimited),
             liquiditesBanqueCad: extracted.liveBank?.balanceCad ?? null,
             liquiditesResume: cashMetric,
             placementsResume: portfolioMetric,
@@ -352,17 +360,24 @@ async function executerOutilFinance(name, args, ctx) {
             })
             .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
 
+        const latestTransactionDate =
+            typeof filtered[0]?.date === 'string' ? filtered[0].date.slice(0, 10) : null;
         const slice = filtered.slice(0, cap).map((t) => ({
             id: t.id ?? null,
             date: typeof t.date === 'string' ? t.date.slice(0, 10) : null,
             payee: t.payee ?? null,
             amount: t.amount ?? null,
             category: t.category ?? null,
+            accountName: t.accountName ?? null,
+            txSource: t.source ?? 'firestore',
             isTransfer: Boolean(t.isTransfer),
             isVerified: Boolean(t.isVerified),
             status: t.status ?? null,
         }));
         return {
+            updatedAt,
+            latestTransactionDate,
+            source: extracted.firestoreQuotaLimited ? 'fintable_live' : 'fintable_live+firestore',
             totalMatched: filtered.length,
             returned: slice.length,
             transactions: slice,
@@ -384,6 +399,8 @@ async function executerOutilFinance(name, args, ctx) {
         const items = Array.isArray(extracted.budgetItems) ? extracted.budgetItems : [];
         return {
             month,
+            updatedAt,
+            firestoreQuotaLimited: Boolean(extracted.firestoreQuotaLimited),
             budgetItems: items,
             monthSpendByCategoryCad: Object.fromEntries(
                 Array.from(spendByCat.entries()).sort((a, b) => b[1] - a[1]),

@@ -73,6 +73,18 @@ function makeWorkspaceFetch() {
                 { status: 200 },
             );
         }
+        if (u.startsWith('https://fintable.io/api/v2/transactions')) {
+            return new Response(
+                JSON.stringify({
+                    data: [
+                        { id: 'ft1', date: '2027-01-16', description: 'Metro Supermarche', amount: -45.2, currency: 'CAD', account_id: 'a1' },
+                        { id: 'ft2', date: '2027-01-15', merchant_name: 'IGA', amount: -120.0, currency: 'CAD', account_id: 'a1' },
+                    ],
+                    next_cursor: '',
+                }),
+                { status: 200 },
+            );
+        }
         if (u.includes('bankofcanada.ca/valet/observations') || u.includes('query1.finance.yahoo.com')) {
             return new Response('{}', { status: 404 });
         }
@@ -271,5 +283,77 @@ describe('FinanceAI Streamable HTTP MCP & OAuth 2.1', () => {
         const txData = JSON.parse((await rTx.json()).result.content[0].text);
         expect(txData.totalMatched).toBe(1);
         expect(txData.transactions[0].payee).toBe('IGA');
+
+        const rAllTx = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 5,
+                    method: 'tools/call',
+                    params: { name: 'financeai_transactions', arguments: { limit: 10 } },
+                }),
+            }),
+            opts,
+        );
+        const allTxData = JSON.parse((await rAllTx.json()).result.content[0].text);
+        expect(allTxData.latestTransactionDate).toBe('2027-01-16');
+        expect(allTxData.transactions[0].payee).toBe('Metro Supermarche');
+        expect(allTxData.transactions[0].accountName).toBe('Chèque');
+        expect(ovData.metriques.find((m) => m.label === 'À vérifier')?.value).toBe('0');
+    });
+
+    it('survit à un quota Firestore 429 en servant les comptes et transactions Fintable en direct', async () => {
+        const fetchQuota429 = async (url) => {
+            const u = String(url);
+            if (u.includes('metadata.google.internal')) {
+                return new Response(JSON.stringify({ access_token: 'adc-tok', expires_in: 600 }), { status: 200 });
+            }
+            if (u.includes('firestore.googleapis.com')) {
+                return new Response(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED' } }), { status: 429 });
+            }
+            if (u === 'https://fintable.io/api/v2/accounts') {
+                return new Response(
+                    JSON.stringify({
+                        data: [
+                            { id: 'a1', name: 'Desjardins Chèque', type: 'depository / checking', currency: 'CAD', balance: '1234.56', enabled: true },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (u.startsWith('https://fintable.io/api/v2/transactions')) {
+                return new Response(
+                    JSON.stringify({
+                        data: [
+                            { id: 'ft99', date: '2026-11-30', description: 'Café Québec', amount: -5.75, currency: 'CAD', account_id: 'a1' },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            return new Response('{}', { status: 404 });
+        };
+
+        const rTx = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 6,
+                    method: 'tools/call',
+                    params: { name: 'financeai_transactions', arguments: { limit: 5 } },
+                }),
+            }),
+            { ...BASE_OPTS, fetchImpl: fetchQuota429 },
+        );
+        expect(rTx.status).toBe(200);
+        const body = JSON.parse((await rTx.json()).result.content[0].text);
+        expect(body.source).toBe('fintable_live');
+        expect(body.latestTransactionDate).toBe('2026-11-30');
+        expect(body.transactions[0].payee).toBe('Café Québec');
+        expect(body.transactions[0].accountName).toBe('Desjardins Chèque');
     });
 });
