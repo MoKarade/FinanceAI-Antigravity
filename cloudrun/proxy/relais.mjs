@@ -172,7 +172,7 @@ let hubAdcCache = null;
 let cachedOwnerUid = null;
 const HUB_FINTABLE_CACHE_TTL_MS = 2 * 60_000;
 const HUB_FINTABLE_TX_TTL_MS = 60_000;
-const HUB_FIRESTORE_CACHE_TTL_MS = 5 * 60_000;
+const HUB_FIRESTORE_CACHE_TTL_MS = 15 * 60_000;
 let hubLivePortfolioCache = null;
 let hubLiveBankCache = { fetchedAt: 0, value: null };
 let hubLiveTxCache = { fetchedAt: 0, value: null };
@@ -1158,6 +1158,10 @@ async function recupererLiquiditesFintableHub(fintableToken, fxRates, fetchFn, n
     const accounts = Array.isArray(body?.data) ? body.data : [];
     let totalCad = 0;
     let accountCount = 0;
+    let investmentsTotalCad = 0;
+    let investmentAccountCount = 0;
+    let creditTotalCad = 0;
+    let creditAccountCount = 0;
     const rawAccounts = [];
     for (const acc of accounts) {
         if (!acc || typeof acc !== 'object' || acc.enabled === false) continue;
@@ -1191,15 +1195,27 @@ async function recupererLiquiditesFintableHub(fintableToken, fxRates, fetchFn, n
             lastTxDate: acc.last_tx_date ?? null,
             updatedAt: acc.updated_at ?? null,
         });
-        if (typeof acc.type !== 'string' || !/^depository\b/i.test(acc.type.trim())) continue;
-        totalCad += bal * factor;
-        accountCount += 1;
+        const accType = typeof acc.type === 'string' ? acc.type.trim() : '';
+        if (/^depository\b/i.test(accType)) {
+            totalCad += bal * factor;
+            accountCount += 1;
+        } else if (/^investment\b/i.test(accType)) {
+            investmentsTotalCad += bal * factor;
+            investmentAccountCount += 1;
+        } else if (/^credit\b/i.test(accType)) {
+            creditTotalCad += bal * factor;
+            creditAccountCount += 1;
+        }
     }
 
-    if (accountCount === 0) return null;
+    if (accountCount === 0 && investmentAccountCount === 0 && creditAccountCount === 0) return null;
     const result = {
-        balanceCad: Number(totalCad.toFixed(2)),
+        balanceCad: accountCount > 0 ? Number(totalCad.toFixed(2)) : null,
         accountCount,
+        investmentsCad: investmentAccountCount > 0 ? Number(investmentsTotalCad.toFixed(2)) : null,
+        investmentAccountCount,
+        creditCad: creditAccountCount > 0 ? Number(creditTotalCad.toFixed(2)) : null,
+        creditAccountCount,
         accounts: rawAccounts,
         fetchedAt: nowMs,
     };
@@ -1502,9 +1518,9 @@ function analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month) {
     }
 
     let flowWeek = 0;
-    let flowMonth = 0;
+    let flowMonthVerified = 0;
     let hasWeekTx = false;
-    let hasMonthTx = false;
+    let hasVerifiedMonthTx = false;
     let latestTxDate = '';
     const netByDate = new Map();
 
@@ -1525,9 +1541,9 @@ function analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month) {
                     flowWeek += amt;
                     hasWeekTx = true;
                 }
-                if (txDate.startsWith(month)) {
-                    flowMonth += amt;
-                    hasMonthTx = true;
+                if (txDate.startsWith(month) && tx.source !== 'fintable_live') {
+                    flowMonthVerified += amt;
+                    hasVerifiedMonthTx = true;
                 }
             }
         }
@@ -1537,7 +1553,7 @@ function analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month) {
         cashBalance = manualCashRaw;
     }
 
-    const hasLiveBank = !hasManualCash && Boolean(extracted.liveBank && Number.isFinite(Number(extracted.liveBank.balanceCad)));
+    const hasLiveBank = !hasManualCash && Boolean(extracted.liveBank && extracted.liveBank.balanceCad !== null && Number.isFinite(Number(extracted.liveBank.balanceCad)));
     if (hasLiveBank) {
         cashBalance = Number(extracted.liveBank.balanceCad);
         hasBalances = true;
@@ -1565,12 +1581,18 @@ function analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month) {
                 sparkline = chrono;
             }
         }
+        const creditAbs = Number.isFinite(Number(extracted.liveBank?.creditCad))
+            ? Math.abs(Number(extracted.liveBank.creditCad))
+            : 0;
+        const creditPart = extracted.liveBank?.creditAccountCount > 0 && creditAbs >= 1
+            ? ` · Carte ${formatCadEntierHub(creditAbs)}`
+            : '';
         let detail = hasManualCash
             ? 'Solde bancaire manuel'
             : hasLiveBank
                 ? hasWeekTx
-                    ? `Banque en direct · 7 j : ${formatCadSigneHub(flowWeek)}`
-                    : 'Banque en direct'
+                    ? `Banque en direct · 7 j : ${formatCadSigneHub(flowWeek)}${creditPart}`
+                    : `Banque en direct${creditPart}`
                 : hasWeekTx
                     ? `Solde bancaire · 7 j : ${formatCadSigneHub(flowWeek)}`
                     : 'Solde bancaire';
@@ -1597,15 +1619,15 @@ function analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month) {
 
     const targetAge = Number(retirementGoal?.targetAge);
     const targetMonthly = Number(retirementGoal?.targetMonthlyIncome);
-    if (hasMonthTx || (Number.isFinite(targetAge) && targetAge > 0)) {
+    if (hasVerifiedMonthTx || (Number.isFinite(targetAge) && targetAge > 0)) {
         const detailParts = [];
         if (Number.isFinite(targetAge) && targetAge > 0) detailParts.push(`Objectif retraite : ${Math.round(targetAge)} ans`);
         if (Number.isFinite(targetMonthly) && targetMonthly > 0) detailParts.push(`Cible ${formatCadEntierHub(targetMonthly)}/mois`);
         highlights.push({
             label: 'Impact avenir',
-            value: hasMonthTx ? `Flux mois : ${formatCadSigneHub(flowMonth)}` : `Retraite visée : ${Math.round(targetAge)} ans`,
-            ...(hasMonthTx && detailParts.length > 0 ? { detail: detailParts.join(' · ') } : {}),
-            tone: hasMonthTx ? (flowMonth >= 0 ? 'good' : 'warn') : 'neutral',
+            value: hasVerifiedMonthTx ? `Flux mois : ${formatCadSigneHub(flowMonthVerified)}` : `Retraite visée : ${Math.round(targetAge)} ans`,
+            ...(hasVerifiedMonthTx && detailParts.length > 0 ? { detail: detailParts.join(' · ') } : {}),
+            tone: hasVerifiedMonthTx ? (flowMonthVerified >= 0 ? 'good' : 'warn') : 'neutral',
             target: '#FUTURE',
         });
     }
@@ -1616,8 +1638,13 @@ function analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month) {
 function analyserActiviteFinance(extracted, today, weekStart, month) {
     const { transactions, assetsCount, assets, fxRates } = extracted;
     const hasManualCash = Boolean(extracted.projection?.useManualBalances && Number.isFinite(Number(extracted.projection?.manualCash)));
-    const hasLiveBank = Boolean(extracted.liveBank && Number.isFinite(Number(extracted.liveBank.balanceCad)));
-    if (!Array.isArray(transactions) && assetsCount === null && !extracted.initialBalances && !extracted.retirementGoal && !hasManualCash && !hasLiveBank) {
+    const hasLiveBank = Boolean(extracted.liveBank && extracted.liveBank.balanceCad !== null && Number.isFinite(Number(extracted.liveBank.balanceCad)));
+    const hasLiveInvestments = Boolean(
+        extracted.liveBank &&
+        extracted.liveBank.investmentAccountCount > 0 &&
+        Number.isFinite(Number(extracted.liveBank.investmentsCad)),
+    );
+    if (!Array.isArray(transactions) && assetsCount === null && !extracted.initialBalances && !extracted.retirementGoal && !hasManualCash && !hasLiveBank && !hasLiveInvestments) {
         return {
             metrics: [],
             alerts: [],
@@ -1674,7 +1701,18 @@ function analyserActiviteFinance(extracted, today, weekStart, month) {
     const portfolio = analyserPortefeuilleHub(assets, fxRates, today);
     const cashAndFuture = analyserLiquiditesEtAvenirHub(extracted, today, weekStart, month);
     const highlights = [];
-    if (portfolio.highlight) highlights.push(portfolio.highlight);
+    if (portfolio.highlight) {
+        highlights.push(portfolio.highlight);
+    } else if (hasLiveInvestments) {
+        const invCount = extracted.liveBank.investmentAccountCount;
+        highlights.push({
+            label: 'Placements',
+            value: `${formatCadEntierHub(Number(extracted.liveBank.investmentsCad))} CA`,
+            detail: `${invCount} compte${invCount > 1 ? 's' : ''} en direct`,
+            tone: 'neutral',
+            target: '#INVESTMENTS',
+        });
+    }
     for (const item of cashAndFuture.highlights) highlights.push(item);
 
     const alerts = [];

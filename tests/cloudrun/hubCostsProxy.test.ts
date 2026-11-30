@@ -732,7 +732,7 @@ describe('GET /api/hub-costs (FinanceAI proxy)', () => {
         ]);
     });
 
-    it('lit les liquidités en direct depuis Fintable V2 (dépôts actifs uniquement) et supprime l’alerte synchro obsolète', async () => {
+    it('lit liquidités, placements et carte de crédit en direct depuis Fintable V2 et supprime l’alerte synchro obsolète', async () => {
         const mondayMs = Date.parse('2027-01-18T17:00:00Z');
         const nowSec = Math.floor(mondayMs / 1000);
         const jwt = signJwt({ iat: nowSec - 15, exp: nowSec + 3600 });
@@ -797,9 +797,16 @@ describe('GET /api/hub-costs (FinanceAI proxy)', () => {
 
         expect(body.summary.highlights).toEqual([
             {
+                label: 'Placements',
+                value: '90 361 $ CA',
+                detail: '1 compte en direct',
+                tone: 'neutral',
+                target: '#INVESTMENTS',
+            },
+            {
                 label: 'Liquidités (banque)',
                 value: '23 861 $ CA',
-                detail: 'Banque en direct',
+                detail: 'Banque en direct · Carte 452 $',
                 tone: 'neutral',
                 target: '#DASHBOARD',
                 sparkline: Array(14).fill(23861.27),
@@ -1148,5 +1155,76 @@ describe('GET /api/hub-costs (FinanceAI proxy)', () => {
         expect(bodyUncat.summary.alerts).toEqual([
             { label: '2 opérations à vérifier', severity: 'warn', target: '#TRANSACTIONS' },
         ]);
+    });
+
+    it('synthétise Placements et Carte de crédit depuis Fintable V2 sous 429 sans faux Flux mois négatif', async () => {
+        const mondayMs = Date.parse('2027-01-18T17:00:00Z');
+        const nowSec = Math.floor(mondayMs / 1000);
+        const jwt = signJwt({ iat: nowSec - 15, exp: nowSec + 3600 });
+
+        const quotaFetch = (async (url: string | URL | Request) => {
+            const u = String(url);
+            if (u.includes('securetoken@system.gserviceaccount.com')) {
+                return new Response(JSON.stringify({ 'fin-kid-1': PUBLIC_PEM }), { status: 200 });
+            }
+            if (u.includes('metadata.google.internal')) {
+                return new Response(JSON.stringify({ access_token: 'adc-test-token', expires_in: 600 }), { status: 200 });
+            }
+            if (u.includes(':runQuery') || u.includes('/workspaces/')) {
+                return new Response(JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED' } }), { status: 429 });
+            }
+            if (u === 'https://fintable.io/api/v2/accounts') {
+                return new Response(
+                    JSON.stringify({
+                        data: [
+                            { id: 'acc-chk', name: 'Checking', type: 'depository / checking', currency: 'CAD', balance: '2001.64', enabled: true },
+                            { id: 'acc-sav', name: 'Savings', type: 'depository / savings', currency: 'CAD', balance: '23412.27', enabled: true },
+                            { id: 'acc-inv1', name: 'Disnat 1', type: 'investment / brokerage', currency: 'CAD', balance: '62000.87', enabled: true },
+                            { id: 'acc-inv2', name: 'Disnat 2', type: 'investment / brokerage', currency: 'CAD', balance: '128281.67', enabled: true },
+                            { id: 'acc-cc', name: 'Mastercard', type: 'credit / credit card', currency: 'CAD', balance: '-582.92', enabled: true },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (u.startsWith('https://fintable.io/api/v2/transactions')) {
+                return new Response(
+                    JSON.stringify({
+                        data: [
+                            { id: 'tx1', date: '2027-01-16', payee: 'Virement vers Disnat', amount: '-1900', currency: 'CAD' },
+                            { id: 'tx2', date: '2027-01-15', payee: 'Épicerie', amount: '-120', currency: 'CAD' },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            return new Response(JSON.stringify({}), { status: 404 });
+        }) as typeof fetch;
+
+        const res = await traiter(
+            new Request('http://relais.local/api/hub-costs?refresh=1', {
+                headers: { origin: 'https://hubperso.com', authorization: `Bearer ${jwt}` },
+            }),
+            { ...TEST_HUB_OPTS, fintableToken: 'fintable-live-jwt', fetchImpl: quotaFetch, now: () => mondayMs },
+        );
+        expect(res.status).toBe(200);
+        const body = await res.json();
+
+        expect(body.summary.highlights).toHaveLength(2);
+        expect(body.summary.highlights[0]).toEqual({
+            label: 'Placements',
+            value: '190 283 $ CA',
+            detail: '2 comptes en direct',
+            tone: 'neutral',
+            target: '#INVESTMENTS',
+        });
+        expect(body.summary.highlights[1]).toMatchObject({
+            label: 'Liquidités (banque)',
+            value: '25 414 $ CA',
+            detail: 'Banque en direct · 7 j : -2 020 $ · Carte 583 $',
+            tone: 'neutral',
+            target: '#DASHBOARD',
+        });
+        expect(body.summary.highlights.some((h: { label: string }) => h.label === 'Impact avenir')).toBe(false);
     });
 });
