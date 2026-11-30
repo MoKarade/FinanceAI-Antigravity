@@ -97,9 +97,7 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
         expect(screen.getByRole('button', { name: 'Transport' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Ajouter Impôts au budget' })).toBeNull();
 
-        // « Aligner sur le réel (1) » apparaît pour Restaurants (100 $ vs moy. 400 $)
-        const btnAlign = screen.getByRole('button', { name: /Aligner sur le réel \(1\)/i });
-        fireEvent.click(btnAlign);
+        // Le bouton « Aligner sur le réel » ne s'affiche plus (interface épurée)
         expect(screen.queryByRole('button', { name: /Aligner sur le réel/i })).toBeNull();
 
         // Ajouter un poste manuel vide puis le nettoyer d'un seul clic via Parité
@@ -243,6 +241,58 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
             expect(screen.queryByRole('button', { name: /Synchroniser/i })).toBeNull();
             expect(screen.queryByRole('button', { name: /Dépassés/i })).toBeNull();
             expect(screen.queryByText('Budget à jour')).toBeNull();
+            expect(screen.queryByText(/Moy\. 12 mois/i)).toBeNull();
+            expect(screen.queryByText(/Outils du budget/i)).toBeNull();
+        });
+
+        it('aligne Revenus et impôts et Épargne possible sur le salaire réel en mode solo sans boîte en double ni couleur verte sur un déficit', () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date(2026, 10, 20, 12, 0));
+
+            const soloStaleConfig: BudgetConfig = {
+                ...coupleConfig,
+                users: [
+                    { ...coupleConfig.users[0], name: 'Marc', grossSalary: 5000, netSalary: 3695 },
+                    { ...coupleConfig.users[1], name: '', grossSalary: 0, netSalary: 0 },
+                ],
+            };
+
+            const txs: Transaction[] = [
+                { id: 1, date: '2026-10-01', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 2, date: '2026-10-08', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 3, date: '2026-10-15', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 4, date: '2026-10-22', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 5, date: '2026-10-29', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 6, date: '2026-11-05', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 7, date: '2026-11-12', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 8, date: '2026-11-19', payee: 'EMPLOYEUR PAIE', amount: 1300, category: 'Salaire' },
+                { id: 9, date: '2026-11-02', payee: 'LOYER', amount: -1600, category: 'Logement' },
+            ] as unknown as Transaction[];
+
+            const items: BudgetCategory[] = [
+                { id: 'log1', name: 'Logement', target: 6000, frequency: 'Monthly', type: 'Commun', nature: 'Besoin' },
+            ];
+
+            render(<Budget transactions={txs} config={soloStaleConfig} budgetItems={items} setBudgetItems={() => {}} apiKey="" />);
+
+            const taxSection = screen.getByRole('region', { name: 'Revenus et impôts' });
+            expect(taxSection.textContent).toContain('Estimation fiscale sur ta paie réelle');
+            // 1 300 $/semaine ≈ 5 633 $/mois net (≠ 3 695 $ du profil)
+            const taxText = taxSection.textContent?.replace(/\u00a0/g, ' ') ?? '';
+            expect(taxText).not.toContain('3 695');
+            expect(taxText).toMatch(/5 63[0-9]/);
+
+            const savingsSection = screen.getByRole('region', { name: 'Épargne possible' });
+            expect(savingsSection.textContent).toContain('Revenu réel');
+            expect(savingsSection.textContent).toContain('Dépenses prévues');
+            expect(screen.queryByRole('button', { name: /Détail par personne/i })).toBeNull();
+            // Déficit (5 633 - 6 000 = -367 $) : classe d'erreur présente, jamais text-success-400
+            expect(savingsSection.innerHTML).toContain('text-erreur-texte');
+            expect(savingsSection.innerHTML).not.toContain('text-success-400');
+
+            expect(screen.queryByRole('button', { name: /Aligner sur le réel/i })).toBeNull();
+            expect(screen.queryByText(/Moy\. 12 mois/i)).toBeNull();
+            expect(screen.queryByText(/Outils du budget/i)).toBeNull();
         });
     });
 });

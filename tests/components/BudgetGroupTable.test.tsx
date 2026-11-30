@@ -192,13 +192,13 @@ describe('BudgetGroupTable — groupe vide', () => {
     });
 });
 
-// [BUDGET-3-VUES] — colonne « Moy. 12m » par poste (réel · moyenne · prévu, demande Marc).
-describe('BudgetGroupTable — colonne moyenne 12 mois', () => {
+// Tableau épuré à 4 colonnes : Poste | Cible | Réel | Reste (colonne Moy. 12 mois supprimée).
+describe('BudgetGroupTable — tableau épuré sans Moy. 12 mois', () => {
     const item: BudgetCategory = {
         id: 'c1', name: 'Épicerie', target: 400, frequency: 'Monthly', type: 'Commun', nature: 'Besoin',
     };
 
-    it('affiche la moyenne formatée quand elle est disponible (poste + bandeau de groupe)', () => {
+    it('affiche uniquement les 4 colonnes utiles (Poste, Cible, Réel, Reste) et le total Réel / Cible', () => {
         render(
             <BudgetGroupTable
                 {...baseProps}
@@ -207,38 +207,17 @@ describe('BudgetGroupTable — colonne moyenne 12 mois', () => {
                 allItems={[item]}
                 actualsMap={{ 'Épicerie': 350 }}
                 getDisplayTarget={() => 400}
-                getDisplayAvg={() => 372}
                 onAddItem={vi.fn()}
             />
         );
-        expect(screen.getByText('Moy. 12 mois')).toBeInTheDocument();
-        // Assertions SCOPÉES (finding panel : un regex global sur la page est fragile) :
-        // la cellule de la LIGNE du poste, puis le total du bandeau de groupe.
-        const row = screen.getByRole('button', { name: 'Épicerie' }).closest('tr')!;
-        expect(within(row as HTMLElement).getByText(/372/)).toBeInTheDocument();
-        const header = screen.getByTitle('Réel · moyenne 12 mois · cible');
-        expect(within(header).getByText(/372/)).toBeInTheDocument();
-    });
-
-    it('affiche « — » (jamais un faux 0) quand aucun historique révolu', () => {
-        render(
-            <BudgetGroupTable
-                {...baseProps}
-                nature="Besoin"
-                items={[item]}
-                allItems={[item]}
-                getDisplayTarget={() => 400}
-                getDisplayAvg={() => null}
-                onAddItem={vi.fn()}
-            />
-        );
-        // Cellule du poste + total du bandeau : les deux rendent « — », aucun « 0 $ » de moyenne
-        expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
-        expect(screen.getAllByTitle(/moyenne indisponible/i).length).toBeGreaterThanOrEqual(2);
-        // A11y (finding panel) : le « — » porte un texte accessible sr-only aux DEUX endroits
-        // (title seul n'est pas fiable pour lecteur d'écran).
-        expect(screen.getByText('Moyenne indisponible (aucun mois plein d\'historique)')).toBeInTheDocument();
-        expect(screen.getByText('Moyenne du groupe indisponible (aucun mois plein d\'historique)')).toBeInTheDocument();
+        expect(screen.queryByText(/Moy\. 12 mois/i)).toBeNull();
+        expect(screen.getByText('Poste')).toBeInTheDocument();
+        expect(screen.getByText('Cible / mois')).toBeInTheDocument();
+        expect(screen.getByText('Réel ce mois')).toBeInTheDocument();
+        expect(screen.getByText('Reste')).toBeInTheDocument();
+        const header = screen.getByTitle('Réel / cible');
+        expect(within(header).getByText(/350/)).toBeInTheDocument();
+        expect(within(header).getByText(/400/)).toBeInTheDocument();
     });
 });
 

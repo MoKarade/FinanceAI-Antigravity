@@ -80,17 +80,14 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(container.firstChild).toBeTruthy();
     });
 
-    it('[REFONTE-NAV-L5] pas de second h1 : l\'en-tête de page vit dans BudgetWorkspace, Budget garde la barre de pilotage', () => {
+    it('[REFONTE-NAV-L5] pas de second h1 : l\'en-tête de page vit dans BudgetWorkspace, Budget garde la barre de pilotage sans Outils du budget', () => {
         const { container } = render(<Budget {...baseProps} />);
         // L'ancien h1 « Pilotage Budget » est demoté (un seul h1 par destination, porté par le workspace).
         expect(container.querySelector('h1')).toBeNull();
         expect(container.textContent).not.toContain('Pilotage Budget');
-        // La barre de pilotage reste (Budget rendu seul) ; vision de la période + Diagnostic vivent,
-        // repliés, dans « Outils du budget » ([S5-REFONTE-BUDGET]).
         expect(screen.getByRole('radiogroup', { name: 'Période' })).toBeTruthy();
-        ouvrir(/Outils du budget/);
-        expect(container.textContent).toContain('Vision tactique (Mois en cours)');
-        expect(container.textContent).toContain('Diagnostic');
+        expect(screen.queryByText(/Outils du budget/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: /Diagnostic/i })).toBeNull();
     });
 
     it('Phase D\'.5 — affiche les 4 tuiles dual prévu/réel (Revenus / Dépenses / Fin de mois / Restant)', () => {
@@ -159,29 +156,22 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(container.textContent).not.toMatch(/Objectif\s*0\s?\$/);
     });
 
-    it('[BUDGET-REEL-PREVISIONNEL-OBJECTIF] l\'Objectif est une cible SAISIE : le simulateur d\'inflation ne le bouge pas', () => {
-        // `getDisplayTarget` indexe par `inflationSim` ; l'Objectif passe par `getBaseMonthlyTarget`,
-        // qui ne l'indexe pas. Mesuré avant correctif : 2 200 $ → 2 370 $ à +10 %.
+    it('[BUDGET-REEL-PREVISIONNEL-OBJECTIF] l\'Objectif est une cible SAISIE et les outils inutiles en bas de page sont retirés', () => {
         const { container } = render(<Budget {...baseProps} />);
-        const readObjectif = () => Number((tuileKpi(container, 'Dépenses').querySelector('[data-kpi-objectif]')!.textContent ?? '')
+        const depensesObj = Number((tuileKpi(container, 'Dépenses').querySelector('[data-kpi-objectif]')!.textContent ?? '')
             .replace(/[^\d.,-]/g, '').replace(',', '.'));
-        const avant = readObjectif();
-        ouvrir(/Outils du budget/); // le simulateur d'inflation vit, replié, dans les outils
-        const slider = container.querySelector('input[type="range"]');
-        expect(slider).not.toBeNull();
-        fireEvent.change(slider!, { target: { value: '10' } });
-        expect(readObjectif()).toBeCloseTo(avant, 0);
+        expect(depensesObj).toBeCloseTo(1700, 0);
+        expect(container.querySelector('input[type="range"]')).toBeNull();
+        expect(screen.queryByText(/Simulateur d'inflation/i)).toBeNull();
     });
 
-    it('affiche le badge Excédentaire/Déficitaire', () => {
+    it('affiche la carte Épargne possible', () => {
         const { container } = render(<Budget {...baseProps} />);
-        ouvrir(/Outils du budget/);
-        const text = container.textContent || '';
-        // Soit l'un soit l'autre — dépend des montants
-        expect(text.match(/Excédentaire|Déficitaire/)).toBeTruthy();
+        expect(screen.getByText('Épargne possible')).toBeInTheDocument();
+        expect(container.textContent || '').toContain('Épargne possible');
     });
 
-    it('[PH4E-OWNER-EDIT] mode COUPLE (user2 nommé) : section « Santé Financière du Couple » présente', () => {
+    it('[PH4E-OWNER-EDIT] mode COUPLE (user2 nommé) : section « Revenus et impôts du couple » présente', () => {
         const { container } = render(<Budget {...baseProps} />);
         expect(container.textContent || '').toContain('du couple');
     });
@@ -192,7 +182,7 @@ describe('Budget — refonte UI (Phase C3)', () => {
         const soloConfig: BudgetConfig = { ...defaultConfig, users: [defaultConfig.users[0], { ...defaultConfig.users[1], name: '' } as User] };
         const { container } = render(<Budget {...baseProps} config={soloConfig} />);
         const text = container.textContent || '';
-        expect(text).toContain('Santé financière'); // la carte existe (titre solo)
+        expect(text).toContain('Revenus et impôts'); // la carte existe (titre solo)
         expect(text).not.toContain('du couple');     // mais pas la variante couple
     });
 
@@ -272,28 +262,23 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(reelDigits()).toBe('9999'); // mois précédent : le memo a bien recalculé (échoue sur l'ancien code)
     });
 
-    it('[BUDGET-3-VUES] la colonne « Moy. 12m » câble le VRAI calcul (ledger → cellule) et suit la période (×12 en Année)', () => {
-        // Finding panel PR #500 : les tests de BudgetGroupTable MOCKENT getDisplayAvg → le câblage
-        // réel de Budget.tsx (lookup avg12ByItem + × getMultiplier) n'était exercé par aucun test.
+    it('[BUDGET-3-VUES] la table des postes suit la période (×12 en Année) sans la colonne redondante Moy. 12 mois', () => {
         const now = new Date();
         const iso = (d: Date) => d.toISOString().split('T')[0];
-        const prevDate = iso(new Date(now.getFullYear(), now.getMonth() - 1, 15)); // mois précédent (1 mois plein)
+        const prevDate = iso(new Date(now.getFullYear(), now.getMonth() - 1, 15));
         const transactions = [
             { id: 'p1', date: prevDate, description: 'Resto', category: 'Restaurants', amount: -123 } as unknown as Transaction,
         ];
         const { getByText } = render(<Budget {...baseProps} transactions={transactions} />);
 
-        // 1 mois plein d'historique → moyenne mensuelle = 123 $, rendue dans la LIGNE du poste.
-        // NB : getByText(string) compare l'attendu BRUT au texte DOM NORMALISÉ (les espaces
-        // insécables de formatCAD deviennent des espaces simples) → normaliser l'attendu pareil.
-        const cad = (n: number) => formatCAD(n).replace(/[  ]/g, ' ');
+        expect(screen.queryByText(/Moy\. 12 mois/i)).toBeNull();
+        const cad = (n: number) => formatCAD(n).replace(/[\u00a0\u202f]/g, ' ');
         const row = () => screen.getByRole('button', { name: 'Restaurants' }).closest('tr') as HTMLElement;
-        expect(within(row()).getByText(cad(123))).toBeInTheDocument();
+        expect(within(row()).getByText(cad(200))).toBeInTheDocument();
 
-        // Vue Année : la moyenne suit la MÊME normalisation de période que la cible (×12).
-        // Échoue si le multiplicateur n'est pas appliqué à la moyenne (câblage getMultiplier).
+        // Vue Année : la cible suit la normalisation de période (×12).
         fireEvent.click(getByText('Année'));
-        expect(within(row()).getByText(cad(123 * 12))).toBeInTheDocument();
+        expect(within(row()).getByText(cad(200 * 12))).toBeInTheDocument();
     });
 
     it('[BUDGET-INCOME-REAL] Revenus = toutes les rentrées (salaire + remboursements + autres), avec ventilation', () => {

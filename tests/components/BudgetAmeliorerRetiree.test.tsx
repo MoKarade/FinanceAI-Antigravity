@@ -53,16 +53,10 @@ describe('[BUDGET-REMOVE-AMELIORER] la section est retirée sans emporter le dia
         expect(screen.queryByText(/Ta répartition réelle/i)).toBeNull();
     });
 
-    /**
-     * LA garde de l'épuration. Avant, « Diagnostic » existait DEUX fois : dans la barre de pilotage
-     * ET dans la carte. Exiger **exactement un** dit les deux choses à la fois — le doublon est
-     * parti, ET la fonctionnalité est restée. Un simple `queryBy…toBeNull()` sur la carte n'aurait
-     * pas vu qu'on emportait le diagnostic avec elle.
-     */
-    it('« Diagnostic » reste atteignable, et une seule fois', () => {
+    it('les outils inutiles en bas de page (Outils du budget et Diagnostic) sont retirés', () => {
         render(<Budget {...props} />);
-        const boutons = screen.getAllByRole('button', { name: /diagnostic/i });
-        expect(boutons, 'le diagnostic IA a disparu avec la carte, ou son doublon est resté').toHaveLength(1);
+        expect(screen.queryByText(/Outils du budget/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: /diagnostic/i })).toBeNull();
     });
 
     it('Budget.tsx n\'importe plus aucun graphique (frontière de bundle)', () => {

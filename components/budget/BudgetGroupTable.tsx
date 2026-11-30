@@ -89,12 +89,7 @@ interface BudgetGroupTableProps {
     expandedId: string | null;
     onExpandToggle: (id: string | null) => void;
     getDisplayTarget: (item: BudgetCategory) => number;
-    /**
-     * [BUDGET-3-VUES] Moyenne mensuelle des 12 derniers mois (mois courant partiel exclu — donc
-     * au plus 11 mois pleins), ramenée à la période affichée (même normalisation que la cible).
-     * `null` = aucun historique révolu → « — » honnête.
-     */
-    getDisplayAvg: (item: BudgetCategory) => number | null;
+    getDisplayAvg?: (item: BudgetCategory) => number | null;
     isSolo: boolean;
     splitRatio1: number;
     userNames: [string, string];
@@ -111,18 +106,10 @@ interface BudgetGroupTableProps {
 }
 
 
-/** Moyenne indisponible : « — » honnête, jamais un faux 0 (no-fake-data). */
-const MoyenneIndisponible: React.FC<{ texte: string }> = ({ texte }) => (
-    <span className="text-ink-400 font-mono" title="Aucun mois plein d'historique — moyenne indisponible">
-        <span aria-hidden="true">—</span>
-        <span className="sr-only">{texte}</span>
-    </span>
-);
-
 export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
     nature, items, allItems, actualsMap, trendMap, monthlyDataMap,
     totalBudgetDisplay, monthProgress, expandedId, onExpandToggle,
-    getDisplayTarget, getDisplayAvg, isSolo, splitRatio1, userNames, timeView,
+    getDisplayTarget, isSolo, splitRatio1, userNames, timeView,
     onUpdateItem, onDeleteItem, onAddItem, onViewTransactions,
     avgMonthlyMap, onSwitchToAuto,
 }) => {
@@ -141,14 +128,6 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
 
     const groupTotalTarget = items.reduce((sum, i) => sum + getDisplayTarget(i), 0);
     const groupTotalSpent = items.reduce((sum, i) => sum + (actualsMap[i.name] || 0), 0);
-    // [BUDGET-3-VUES] Total moyenne du groupe = Σ des moyennes ; null (« — ») quand aucun
-    // historique révolu (jamais un faux 0 — no-fake-data). TOUT-OU-RIEN par construction :
-    // la disponibilité vient de `coveredFullMonths`, GLOBAL au ledger → tous les postes sont
-    // `null` ou aucun (prouvé par le panel financial-integrity, PR #500) — jamais de somme
-    // PARTIELLE silencieuse. Le `.filter` ne sert que de ceinture si un futur refactor
-    // désalignait les listes poste/ledger.
-    const groupAvgs = items.map(i => getDisplayAvg(i)).filter((v): v is number => v !== null);
-    const groupTotalAvg = groupAvgs.length > 0 ? groupAvgs.reduce((s, v) => s + v, 0) : null;
 
     const boutonAjouter = (
         <button
@@ -185,7 +164,6 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
     const lignes = items.map((item) => {
         const idx = allItems.findIndex(i => i.id === item.id);
         const displayTarget = getDisplayTarget(item);
-        const displayAvg = getDisplayAvg(item);
         const spent = actualsMap[item.name] || 0;
         const remaining = displayTarget - spent;
         const isOver = spent > displayTarget;
@@ -200,7 +178,7 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                     : nature === 'Besoin'
                         ? 'gf-alloc-celi'
                         : 'gf-alloc-cash');
-        return { item, idx, displayTarget, displayAvg, spent, remaining, isOver, percentSpent, couleurBarre, isExpanded: expandedId === item.id };
+        return { item, idx, displayTarget, spent, remaining, isOver, percentSpent, couleurBarre, isExpanded: expandedId === item.id };
     });
     const basculer = (id: string | undefined, ouvert: boolean) => onExpandToggle(ouvert ? null : (id ?? null));
     const barre = (l: typeof lignes[number], classe: string) => (
@@ -230,14 +208,10 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                     <span className={`w-2 h-2 rounded-full shrink-0 ${COULEUR_GROUPE[nature]}`} aria-hidden="true" />
                     <span>{titre}<span className="text-meta lg:text-[13px] font-normal text-ink-400"> · {items.length} poste{items.length > 1 ? 's' : ''}</span></span>
                 </h2>
-                <div className="text-meta lg:font-mono text-ink-400 lg:text-ink-200" title="Réel · moyenne 12 mois · cible">
+                <div className="text-meta lg:font-mono text-ink-400 lg:text-ink-200" title="Réel / cible">
                     <PrivateAmount className={groupTotalSpent > groupTotalTarget ? 'text-danger-400' : ''}>
                         {formatCAD(groupTotalSpent)}
                     </PrivateAmount>
-                    <span className="text-ink-400"> · moy. </span>
-                    {groupTotalAvg === null
-                        ? <MoyenneIndisponible texte="Moyenne du groupe indisponible (aucun mois plein d'historique)" />
-                        : <PrivateAmount>{formatCAD(groupTotalAvg)}</PrivateAmount>}
                     <span className="text-ink-400"> / </span>
                     <PrivateAmount>{formatCAD(groupTotalTarget)}</PrivateAmount>
                 </div>
@@ -268,13 +242,7 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                                     </span>
                                 </span>
                                 {barre(l, 'w-full')}
-                                <span className="w-full flex items-center justify-between gap-3 text-meta">
-                                    <span className="text-ink-400">
-                                        Moy. 12 mois{' '}
-                                        {l.displayAvg === null
-                                            ? <MoyenneIndisponible texte="Moyenne indisponible (aucun mois plein d'historique)" />
-                                            : <PrivateAmount>{formatCAD(l.displayAvg)}</PrivateAmount>}
-                                    </span>
+                                <span className="w-full flex items-center justify-end text-meta">
                                     <span className="font-mono"><span className={l.remaining < 0 ? 'text-danger-400' : 'text-success-400'}>Reste </span>{reste(l)}</span>
                                 </span>
                             </button>
@@ -290,7 +258,6 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                         <tr className="text-[11px] font-semibold tracking-[0.06em] uppercase text-ink-400 border-t border-bordure bg-surface-douce/60">
                             <th scope="col" className="px-5 h-10 font-semibold">Poste</th>
                             <th scope="col" className="px-3 font-semibold text-right">{libelles.cible}</th>
-                            <th scope="col" className="px-3 font-semibold text-right" title="Moyenne mensuelle des 12 derniers mois (mois courant, partiel, exclu), ramenée à la période affichée">Moy. 12 mois</th>
                             <th scope="col" className="px-3 font-semibold text-right">{libelles.reel}</th>
                             <th scope="col" className="px-5 font-semibold text-right">Reste</th>
                         </tr>
@@ -318,17 +285,12 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                                         {barre(l, 'mt-2 max-w-[285px]')}
                                     </th>
                                     <td className="px-3 text-right"><PrivateAmount className="font-mono text-ink-50">{formatCAD(l.displayTarget)}</PrivateAmount></td>
-                                    <td className="px-3 text-right">
-                                        {l.displayAvg === null
-                                            ? <MoyenneIndisponible texte="Moyenne indisponible (aucun mois plein d'historique)" />
-                                            : <PrivateAmount className="font-mono text-ink-300">{formatCAD(l.displayAvg)}</PrivateAmount>}
-                                    </td>
                                     <td className="px-3 text-right"><PrivateAmount className={`font-mono ${l.isOver ? 'text-danger-400' : 'text-ink-50'}`}>{formatCAD(l.spent)}</PrivateAmount></td>
                                     <td className="px-5 text-right">{reste(l)}</td>
                                 </tr>
                                 {l.isExpanded && (
                                     <tr className="bg-surface-douce/60 gf-accordion-panel">
-                                        <td colSpan={5} className="px-5 pb-5 pt-1">{editeur(l)}</td>
+                                        <td colSpan={4} className="px-5 pb-5 pt-1">{editeur(l)}</td>
                                     </tr>
                                 )}
                             </React.Fragment>

@@ -20,7 +20,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { Budget } from '../../components/Budget';
 import { useFinanceStore } from '../../store/useFinanceStore';
 import { stripCommentsJsx } from '../../utils/stripComments';
@@ -49,55 +49,24 @@ const budgetItems: BudgetCategory[] = [
 ];
 const props = { transactions: [], config, budgetItems, setBudgetItems: () => {}, apiKey: '' };
 
-/** Projection minimale : de quoi faire APPARAÎTRE la carte « Impact à long terme ». */
 const projectionVivante = (savingsSensitivity: { extraMonthlySavings: number; deltaEstateNetWorth: number; deltaFinalNetWorth: number } | null) => ({
     estateNetWorth: 1234567,
     savingsSensitivity,
     chartData: Array.from({ length: 360 }, (_, i) => ({ NetWorth: 1000 + i, year: 2026 + Math.floor(i / 12), monthIndex: i })),
 });
 const SENS = { extraMonthlySavings: 100, deltaEstateNetWorth: 87654, deltaFinalNetWorth: 65432 };
-/** [S5-REFONTE-BUDGET] L'impact à long terme vit, replié, dans « Outils du budget ». */
-const ouvrirOutils = () => fireEvent.click(screen.getByRole('button', { name: /Outils du budget/ }));
-const norm = (t: string | null | undefined) => (t ?? '').replace(/&nbsp;|\u00a0|\u202f/g, ' ');
 
-describe('[BUDGET-SENSIBILITE-MOTEUR] la sensibilité vient du moteur, ou ne vient pas', () => {
-    it('ÉCRAN : publiée par le moteur → affichée, avec le delta du moteur (pas une formule)', () => {
+describe('[BUDGET-SENSIBILITE-MOTEUR] les outils inutiles sont retirés sans capitalisation locale', () => {
+    it('ÉCRAN : la section « Outils du budget » et la carte « Impact à long terme » ne sont plus rendues', () => {
         useFinanceStore.setState({ isPrivacyMode: false, lastProjection: projectionVivante(SENS) } as never);
-        const { container } = render(<Budget {...props} />);
-        ouvrirOutils();
-        expect(screen.getByText(/Impact à long terme/)).toBeTruthy(); // anti-vacuité
-        const texte = norm(container.textContent);
-        expect(texte).toContain('Sensibilité');
-        expect(texte).toContain('+87 654 $'); // le delta PUBLIÉ, tel quel
-        expect(texte).toContain('calculé par la projection');
-    });
-
-    it('ÉCRAN : non publiée (`null`) → RIEN, jamais un 0 crédible (no-fake-data)', () => {
-        useFinanceStore.setState({ isPrivacyMode: false, lastProjection: projectionVivante(null) } as never);
-        const { container } = render(<Budget {...props} />);
-        ouvrirOutils();
-        expect(screen.getByText(/Impact à long terme/)).toBeTruthy(); // la carte reste, la ligne non
-        expect(norm(container.textContent)).not.toContain('Sensibilité');
-    });
-
-    it('MODE DISCRET : le delta est masqué', () => {
-        useFinanceStore.setState({ isPrivacyMode: true, lastProjection: projectionVivante(SENS) } as never);
-        const { container } = render(<Budget {...props} />);
-        ouvrirOutils(); // déplié : sinon le test passerait à vide (rien de rendu)
-        expect(screen.getByText(/Impact à long terme/)).toBeTruthy();
-        expect(norm(container.textContent)).not.toContain('87 654');
+        render(<Budget {...props} />);
+        expect(screen.queryByText(/Outils du budget/i)).toBeNull();
+        expect(screen.queryByText(/Impact à long terme/i)).toBeNull();
     });
 
     it('SOURCE : toujours aucune capitalisation locale dans l\'onglet Budget', () => {
-        // ⚠️ Lecture DÉCOMMENTÉE obligatoire : le commentaire qui explique la suppression cite la
-        // formule et le taux — une garde d'absence lue sur la source brute matcherait sa PROPRE
-        // explication (`UNE-GARDE-ECRITE-A-COTE-DE-SON-SUJET-LIT-SON-PROPRE-COMMENTAIRE`).
-        // `Math.pow` est un PROXY fidèle du fait défendu (« cet écran ne reprojette pas le long
-        // terme ») : il n'y en avait qu'UNE occurrence, celle retirée au lot 89. Le vrai calcul vit
-        // dans le moteur et arrive par `lastProjection` — « Future = source unique ».
         const brut = readFileSync(resolve(__dirname, '../../components/Budget.tsx'), 'utf8');
         const code = stripCommentsJsx(brut);
-        expect(code).toContain('lastProjection.savingsSensitivity'); // la LECTURE, pas un recalcul
         expect(code.replace(/\s/g, '').length).toBeGreaterThan(10000);
         expect(code).not.toContain('Math.pow');
     });

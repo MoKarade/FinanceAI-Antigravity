@@ -1,22 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Transaction, BudgetConfig, BudgetCategory, CategorizationRule, RecurringItem, Tab as TabEnum } from '../types';
 import { ConfirmModal } from './ui/ConfirmModal';
-import { ProjectionRequired } from './ui/ProjectionRequired';
 import { PrivateAmount } from './ui/PrivateAmount';
 import { PrivateText } from './ui/PrivateText';
 import { showToast } from './ui/Toast';
 import { logError } from '../services/errorLogger';
 import { BudgetGroupTable } from './budget/BudgetGroupTable';
-import { BudgetAiModal, MESSAGE_DIAGNOSTIC_MODE_DISCRET } from './budget/BudgetAiModal';
 import { useFinanceStore } from '../store/useFinanceStore';
 import { ProjectionStaleBanner } from './ui/ProjectionStaleBanner';
 import { StatementReminder } from './StatementReminder';
 import { Icon } from './ui/Icon';
-import { Badge } from './ui/Badge';
 import { formatCAD, formatSigned, formatNumber } from '../utils/format';
 import { computeBudgetParity, matchTransactionToCategory, computeActualByOwner, isSavingsNature, type OrphanCategory } from '../utils/budget';
 import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, computeCurrentMonthlyPaceByCategory, historicalMonthlyAverage } from '../utils/budgetSync';
-import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome, autoUpgradeUncategorizedExpenses, findUnclassifiedExpenses, reclassifyExpensesAsCategory } from '../services/budgetAutoSync';
+import { computeBudgetSyncPatch, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome, autoUpgradeUncategorizedExpenses, findUnclassifiedExpenses, reclassifyExpensesAsCategory } from '../services/budgetAutoSync';
 import { computeMonthlyBudgetForecast } from '../services/budgetForecast';
 import { BudgetForecastCard } from './budget/BudgetForecastCard';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
@@ -95,12 +92,27 @@ function civilDaysBetween(a: Date, b: Date): number {
     return Math.round(Math.abs(utcB - utcA) / (1000 * 60 * 60 * 24));
 }
 
-export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItems: rawBudgetItems, setBudgetItems, apiKey, pilotage }) => {
+function estimateGrossAnnualFromNet(targetNetAnnual: number, year: number): number {
+    if (!Number.isFinite(targetNetAnnual) || targetNetAnnual <= 0) return 0;
+    let lo = targetNetAnnual;
+    let hi = targetNetAnnual * 2.4;
+    while (calculateFiscalReport(hi, 0, 0, year, true).netIncome < targetNetAnnual && hi < targetNetAnnual * 5) {
+        hi *= 1.5;
+    }
+    for (let i = 0; i < 28; i++) {
+        const mid = (lo + hi) / 2;
+        const net = calculateFiscalReport(mid, 0, 0, year, true).netIncome;
+        if (net < targetNetAnnual) lo = mid;
+        else hi = mid;
+    }
+    return (lo + hi) / 2;
+}
+
+export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItems: rawBudgetItems, setBudgetItems, pilotage }) => {
     const pilotageInterne = useBudgetPilotage();
     const p = pilotage ?? pilotageInterne;
     const { timeView, periodOffset, customStart, customEnd, personFilter } = p;
     const setPersonFilter = p.setPersonFilter;
-    const [inflationSim, setInflationSim] = useState(0);
     const todayIso = useTodayIsoLocal();
     const now = useMemo(() => parseLocalDateStr(todayIso), [todayIso]);
     const budgetItems = useMemo(
@@ -112,8 +124,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     );
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null); // Pour le modal
-
-    const [showAiModal, setShowAiModal] = useState(false);
 
     // [BUDGET-RENAME-ECRIT-A-CHAQUE-FRAPPE] La propagation du renommage aux transactions (plus bas,
     // `handleUpdateItem`) est DÉBOUNCÉE. Deux findings du panel (code-reviewer + silent-failure-hunter,
@@ -283,14 +293,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     };
 
     const getDisplayTarget = (item: BudgetCategory): number => {
-        const baseMonthly = getBaseMonthlyTarget(item);
-        let multiplier = getMultiplier();
-
-        if (!isSavingsNature(item.nature) && inflationSim > 0) { // [HEALTH-SAVINGS-CONSISTENCY] NFD, pas `!== 'Epargne'`
-            multiplier *= (1 + inflationSim / 100);
-        }
-
-        return baseMonthly * multiplier;
+        return getBaseMonthlyTarget(item) * getMultiplier();
     };
 
     // --- INCOME CALCULATION (EXPLICIT INPUTS) ---
@@ -417,36 +420,15 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         return out;
     }, [ledger.coveredFullMonths, avg12ByItem, currentPaceByItem]);
 
-    // Moyenne ramenée à la PÉRIODE affichée (×3 trimestre, ×12 année) alignée sur le rythme actuel.
-    const getDisplayAvg = (item: BudgetCategory): number | null => {
-        const avg = avg12ByItem[item.name];
-        if (avg === null || avg === undefined) return null;
-        const pace = currentPaceByItem[item.name] ?? avg;
-        return pace * getMultiplier();
-    };
-
     const totalBudgetDisplay = budgetItems.reduce((sum, item) => sum + getDisplayTarget(item), 0);
-    // [BUDGET-REEL-PREVISIONNEL-OBJECTIF] Assiette de l'OBJECTIF des tuiles de dépenses. Deux
-    // différences DÉLIBÉRÉES avec `totalBudgetDisplay` ci-dessus, chacune mesurée par le panel :
-    //  1. postes ÉPARGNE EXCLUS — le « réel » d'en face filtre `isTransfer`, donc une cotisation
-    //     CELI ne peut STRUCTURELLEMENT jamais y apparaître : garder sa cible dans l'objectif
-    //     comparait deux assiettes différentes (mesuré : Réel 1 500 $ contre Objectif 2 000 $, soit
-    //     un « sous le budget » permanent de 500 $/mois). Aligne enfin `Budget.tsx` sur la règle que
-    //     `utils/healthRatios.ts` affirmait DÉJÀ suivre ici (`monthlyConsumptionExpenses`).
-    //  2. cible NON indexée par le simulateur d'inflation — un chiffre étiqueté « Objectif » se lit
-    //     comme une valeur SAISIE ; la faire bouger avec un curseur situé 60 lignes plus bas, hors
-    //     du champ visuel des tuiles, en fait une valeur simulée qui ne dit plus son nom
-    //     (mesuré : 2 200 $ → 2 370 $ à +10 %). `getBaseMonthlyTarget` ignore `inflationSim`.
+    // [BUDGET-REEL-PREVISIONNEL-OBJECTIF] Assiette de l'OBJECTIF des tuiles de dépenses.
+    // Postes ÉPARGNE EXCLUS — le « réel » d'en face filtre `isTransfer`, donc une cotisation
+    // CELI ne peut STRUCTURELLEMENT jamais y apparaître.
     const totalSpendObjectifDisplay = budgetItems
         .filter((item) => !isSavingsNature(item.nature))
         .reduce((sum, item) => sum + getBaseMonthlyTarget(item), 0) * getMultiplier();
     // [PH4-A/F1] Total dépensé = TOUTES les dépenses (postes rapprochés + orphelins), via
     // `totalSpent` — préserve le total d'AVANT le refactor (les orphelins comptent dans le réel).
-    // `actualsMap` ne contient plus les orphelins → on NE somme PLUS ses valeurs ici.
-    // [BUDGET-IMPOTS-HORS-COMPARAISON] (décision Marc 2026-09-05, 3a) `totalSpent` est désormais HORS
-    // impôts (la parité les met à part et publie leur somme) ; le « prévu » d'en face prend la même
-    // assiette (`expenseAvgHorsComparaison`). Les deux côtés se comparent enfin sur le même périmètre,
-    // et la tuile DIT ce qu'elle exclut — un chiffre qui exclut quelque chose le dit.
     const totalSpentDisplay = totalSpent;
     const horsComparaisonDisplay = totalHorsComparaison;
     const currentPaceSpendTotal = useMemo(
@@ -459,56 +441,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         ? currentPaceSpendTotal
         : pastAverages.expenseAvgHorsComparaison;
     const prevuDepensesDisplay = prevuDepensesMensuel * getMultiplier();
-    // [BUDGET-INCOME-REAL] Revenu de référence = MOYENNE RÉELLE (paie + divers) des mois pleins passés,
-    // PAS le salaire d'onboarding. Sert au badge Excédentaire/Déficitaire (cohérent avec les tuiles réel).
-    const avgRealIncomeDisplay = pastAverages.incomeAvg * getMultiplier();
-
-    // Phase D'.3 — vraie décomposition fiscale (intègre fed + QC + RRQ + AE + RQAP)
-    // au lieu de la simple soustraction Brut − Net.
-    const fiscalBreakdown = useMemo(() => {
-        // grossSalary et netSalary sont MENSUELS dans le store → × 12 pour annuel
-        let fedTax = 0;
-        let qcTax = 0;
-        let rrq = 0;
-        let ae = 0;
-        let rqap = 0;
-        let netIncome = 0;
-        let totalGross = 0;
-        for (const u of usersIncome) {
-            const grossAnnual = u.grossSalary * 12;
-            if (grossAnnual <= 0) continue;
-            const report = calculateFiscalReport(grossAnnual, 0, 0, new Date().getFullYear(), true);
-            fedTax += report.fedTax;
-            qcTax += report.qcTax;
-            rrq += report.rrq;
-            ae += report.ae;
-            rqap += report.rqap;
-            netIncome += report.netIncome;
-            totalGross += grossAnnual;
-        }
-        const totalTax = fedTax + qcTax + rrq + ae + rqap;
-        const multiplier = getMultiplier() / 12; // de annuel → période courante (mois/trim/an)
-        return {
-            grossDisplay: totalGross * multiplier,
-            fedTaxDisplay: fedTax * multiplier,
-            qcTaxDisplay: qcTax * multiplier,
-            rrqDisplay: rrq * multiplier,
-            aeRqapDisplay: (ae + rqap) * multiplier,
-            totalTaxDisplay: totalTax * multiplier,
-            netDisplay: netIncome * multiplier,
-            averageRate: totalGross > 0 ? (totalTax / totalGross) * 100 : 0,
-        };
-    // getMultiplier est recréé à chaque render ; timeView et customStart/customEnd couvrent
-    // déjà ses paramètres — l'ajouter directement causerait une recréation infinie.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [usersIncome, timeView, customStart, customEnd]);
-
-    // [BUDGET-REEL-PREVISIONNEL-OBJECTIF] no-fake-data : `fiscalBreakdown` dérive le net du SEUL
-    // `grossSalary` (`if (grossAnnual <= 0) continue`). Une fiche de paie importée qui ne porte que
-    // le NET (`mcp/ingest/applyDocument.ts`) laisse donc `grossSalary` à 0 → l'objectif vaudrait
-    // « 0 $ » et le reste-à-vivre objectif serait NÉGATIF. `undefined` = la 3e valeur est omise
-    // proprement par `DualKPIStat`, ce qui est l'aveu honnête plutôt qu'un zéro crédible.
-    const incomeObjectifDisplay = fiscalBreakdown.grossDisplay > 0 ? fiscalBreakdown.netDisplay : undefined;
 
     // [BUDGET-INCOME-REAL 2026-07-16] Revenu RÉEL = ventilé SALAIRE (paie) vs REVENUS DIVERS depuis les
     // transactions de la période (catégories de revenu réel), PAS le salaire d'onboarding (demande Marc :
@@ -544,6 +476,119 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         }),
         [transactions, budgetItems, forecastBaselineByItem, actualsMap, totalSpentDisplay, incomeBreakdown, pastAverages, subscriptions, now],
     );
+
+    const projectedCurrentMonthSalary =
+        monthlyForecast.salaryTracking.receivedSalaryAmount +
+        monthlyForecast.salaryTracking.expectedRemainingSalary;
+
+    const realMonthlySalary = useMemo(() => {
+        const st = monthlyForecast.salaryTracking;
+        if (st.hasHistory && st.expectedCount && st.expectedCount > 0 && projectedCurrentMonthSalary > 0) {
+            const perPay = projectedCurrentMonthSalary / st.expectedCount;
+            if (st.cadenceLabel === 'Hebdomadaire') return perPay * (52 / 12);
+            if (st.cadenceLabel === 'Aux 2 semaines') return perPay * (26 / 12);
+            if (st.cadenceLabel === '2 fois / mois') return perPay * 2;
+            if (st.cadenceLabel === 'Mensuelle') return perPay;
+        }
+        if (pastAverages.fullMonths > 0 && pastAverages.salaryAvg > 0) return pastAverages.salaryAvg;
+        if (projectedCurrentMonthSalary > 0) return projectedCurrentMonthSalary;
+        return 0;
+    }, [monthlyForecast.salaryTracking, projectedCurrentMonthSalary, pastAverages.fullMonths, pastAverages.salaryAvg]);
+
+    const otherMonthlyIncome = pastAverages.fullMonths > 0
+        ? (pastAverages.refundAvg + pastAverages.otherAvg)
+        : Math.max(0, monthlyForecast.projectedIncome - projectedCurrentMonthSalary);
+
+    const realMonthlyIncome = realMonthlySalary > 0
+        ? realMonthlySalary + otherMonthlyIncome
+        : (pastAverages.fullMonths > 0 && pastAverages.incomeAvg > 0
+            ? pastAverages.incomeAvg
+            : (monthlyForecast.projectedIncome > 0 ? monthlyForecast.projectedIncome : 0));
+
+    // Phase D'.3 — vraie décomposition fiscale (intègre fed + QC + RRQ + AE + RQAP)
+    // alignée en priorité sur la paie réelle détectée dans les transactions, avec repli sur
+    // le Profil déclaré si aucune paie n'existe encore.
+    const fiscalBreakdown = useMemo(() => {
+        let fedTax = 0;
+        let qcTax = 0;
+        let rrq = 0;
+        let ae = 0;
+        let rqap = 0;
+        let netIncome = 0;
+        let totalGross = 0;
+        const year = now.getFullYear();
+        const isSoloFiscal = !isCoupleMode(usersIncome);
+        const source: 'real' | 'profile' = realMonthlySalary > 0 ? 'real' : 'profile';
+
+        if (source === 'real') {
+            const totalNetAnnual = realMonthlySalary * 12;
+            if (isSoloFiscal) {
+                const grossAnnual = estimateGrossAnnualFromNet(totalNetAnnual, year);
+                if (grossAnnual > 0) {
+                    const report = calculateFiscalReport(grossAnnual, 0, 0, year, true);
+                    fedTax += report.fedTax;
+                    qcTax += report.qcTax;
+                    rrq += report.rrq;
+                    ae += report.ae;
+                    rqap += report.rqap;
+                    netIncome += report.netIncome;
+                    totalGross += grossAnnual;
+                }
+            } else {
+                const u0 = usersIncome[0];
+                const u1 = usersIncome[1];
+                const totalDeclaredNet = (u0?.netSalary || 0) + (u1?.netSalary || 0);
+                const share0 = totalDeclaredNet > 0 ? (u0?.netSalary || 0) / totalDeclaredNet : 0.5;
+                const shares = [share0, 1 - share0];
+                for (const s of shares) {
+                    const partnerNetAnnual = totalNetAnnual * s;
+                    if (partnerNetAnnual <= 0) continue;
+                    const grossAnnual = estimateGrossAnnualFromNet(partnerNetAnnual, year);
+                    const report = calculateFiscalReport(grossAnnual, 0, 0, year, true);
+                    fedTax += report.fedTax;
+                    qcTax += report.qcTax;
+                    rrq += report.rrq;
+                    ae += report.ae;
+                    rqap += report.rqap;
+                    netIncome += report.netIncome;
+                    totalGross += grossAnnual;
+                }
+            }
+        } else {
+            for (const u of usersIncome) {
+                const grossAnnual = u.grossSalary * 12;
+                if (grossAnnual <= 0) continue;
+                const report = calculateFiscalReport(grossAnnual, 0, 0, year, true);
+                fedTax += report.fedTax;
+                qcTax += report.qcTax;
+                rrq += report.rrq;
+                ae += report.ae;
+                rqap += report.rqap;
+                netIncome += report.netIncome;
+                totalGross += grossAnnual;
+            }
+        }
+        const totalTax = fedTax + qcTax + rrq + ae + rqap;
+        const multiplier = getMultiplier() / 12; // de annuel → période courante (mois/trim/an)
+        return {
+            source,
+            grossDisplay: totalGross * multiplier,
+            fedTaxDisplay: fedTax * multiplier,
+            qcTaxDisplay: qcTax * multiplier,
+            rrqDisplay: rrq * multiplier,
+            aeRqapDisplay: (ae + rqap) * multiplier,
+            totalTaxDisplay: totalTax * multiplier,
+            netDisplay: netIncome * multiplier,
+            averageRate: totalGross > 0 ? (totalTax / totalGross) * 100 : 0,
+        };
+    // getMultiplier est recréé à chaque render ; timeView et customStart/customEnd couvrent
+    // déjà ses paramètres — l'ajouter directement causerait une recréation infinie.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [usersIncome, realMonthlySalary, timeView, customStart, customEnd, now]);
+
+    // [BUDGET-REEL-PREVISIONNEL-OBJECTIF] no-fake-data : lorsque ni les transactions ni le brut du
+    // Profil n'ont de salaire, `fiscalBreakdown.grossDisplay === 0` → `undefined` (omis proprement).
+    const incomeObjectifDisplay = fiscalBreakdown.grossDisplay > 0 ? fiscalBreakdown.netDisplay : undefined;
 
     const isCurrentMonth = timeView === 'MONTH' && periodOffset === 0;
     const projectedTotalDisplay = isCurrentMonth ? monthlyForecast.projectedExpenses : totalSpentDisplay;
@@ -649,35 +694,19 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             groups[key as keyof typeof groups].sort((a, b) => getBaseMonthlyTarget(b) - getBaseMonthlyTarget(a));
         });
         return groups;
-    // inflationSim n'est pas utilisé par getBaseMonthlyTarget (tri par cible de base) ;
-    // ESLint le détecte comme superflu mais le conserver ne nuit pas au comportement.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [budgetItems, inflationSim]);
+    }, [budgetItems]);
 
     // --- 3. COUPLE SPLIT & SAVINGS CAPACITY ---
     const coupleAnalysis = useMemo(() => {
-        // USE NET SALARIES FOR SPLIT ANALYSIS
         const user1 = usersIncome[0];
-        // [PH4E-OWNER-EDIT] solo = user2 SANS NOM. `config.users` est un tuple [User, User] (length TOUJOURS 2),
-        // donc `length > 1` rendait `isSolo` toujours faux → la section couple s'affichait en solo (et un override
-        // `ownerId` orphelin y montrait un montant inexpliqué). Détection par NOM, cohérente avec `Transactions.isCouple`.
         const user2 = isCoupleMode(usersIncome) ? usersIncome[1] : null; // [COUPLE-PREDICAT-COPIES] source unique
 
-        // Explicitly use Net Salary for ratio calculation
         const totalNet = user1.netSalary + (user2 ? user2.netSalary : 0);
 
         let ratio1 = 1; // Solo user takes 100%
         if (user2) {
-            // [BUDGET-SPLIT-5050-RATIO-1] Le mode « 50 / 50 » du sélecteur n'avait AUCUNE branche
-            // ici : ratio1 restait à 1 et 100 % du commun allait au conjoint 1 (Effort affiché
-            // 30 %/0 % au lieu de 15 %/19 %, mesuré au lot 120). La valeur offerte par un <select>
-            // doit avoir sa branche chez son consommateur — un fallthrough silencieux vaut un
-            // no-op typé vert.
             if (config.splitMode === 'custom') ratio1 = (config.customSplit || 50) / 100;
             else if (config.splitMode === 'prorata' && totalNet > 0) ratio1 = user1.netSalary / totalNet;
-            // [BUDGET-SPLIT-PRORATA-SANS-NET] Tout le reste en couple → moitié-moitié : le mode
-            // « 50 / 50 », ET le prorata quand AUCUN net n'est saisi (100 %/0 % n'a aucun sens
-            // pour un couple sans salaires — c'était le même fallthrough silencieux que le 50/50).
             else ratio1 = 0.5;
         }
         const ratio2 = 1 - ratio1;
@@ -688,15 +717,31 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
         budgetItems.forEach(item => {
             const amount = getDisplayTarget(item);
-            if (!isSavingsNature(item.nature)) { // [HEALTH-SAVINGS-CONSISTENCY] NFD, pas `!== 'Epargne'`
+            if (!isSavingsNature(item.nature)) {
                 if (item.type === 'Commun') commonExpenses += amount;
                 else if (item.type === 'Perso 1') user1Personal += amount;
                 else if (item.type === 'Perso 2') user2Personal += amount;
             }
         });
 
-        const user1IncomeDisplay = user1.netSalary * getMultiplier();
-        const user2IncomeDisplay = user2 ? user2.netSalary * getMultiplier() : 0;
+        const periodMult = getMultiplier();
+        const usingRealIncome = realMonthlyIncome > 0;
+        let user1IncomeDisplay: number;
+        let user2IncomeDisplay: number;
+        if (usingRealIncome) {
+            const totalRealPeriodIncome = realMonthlyIncome * periodMult;
+            if (user2) {
+                const realShare1 = totalNet > 0 ? user1.netSalary / totalNet : ratio1;
+                user1IncomeDisplay = totalRealPeriodIncome * realShare1;
+                user2IncomeDisplay = totalRealPeriodIncome * (1 - realShare1);
+            } else {
+                user1IncomeDisplay = totalRealPeriodIncome;
+                user2IncomeDisplay = 0;
+            }
+        } else {
+            user1IncomeDisplay = user1.netSalary * periodMult;
+            user2IncomeDisplay = user2 ? user2.netSalary * periodMult : 0;
+        }
 
         const user1ShareCommon = commonExpenses * ratio1;
         const user2ShareCommon = commonExpenses * ratio2;
@@ -707,16 +752,18 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         const user1Savings = user1IncomeDisplay - user1Contribution;
         const user2Savings = user2IncomeDisplay - user2Contribution;
         const totalSavings = user1Savings + user2Savings;
+        const totalIncome = user1IncomeDisplay + user2IncomeDisplay;
+        const totalPlannedExpenses = user1Contribution + user2Contribution;
+        const savingsRatePct = totalIncome > 0 ? Math.round((totalSavings / totalIncome) * 100) : null;
 
         return {
             user1, user2,
             user1Savings, user2Savings, totalSavings,
             user1Income: user1IncomeDisplay, user2Income: user2IncomeDisplay,
+            totalIncome, totalPlannedExpenses, savingsRatePct, usingRealIncome,
             user1Contribution, user2Contribution,
             user1ShareCommon, user2ShareCommon,
             user1Personal, user2Personal,
-            // [PH4-E] Dépense RÉELLE par conjoint (transactions auto-attribuées par type de poste,
-            // override par ownerId) — distincte du split PLANIFIÉ ci-dessus (cibles budgétées).
             user1Actual: actualByOwner.owner0,
             user2Actual: actualByOwner.owner1,
             communActual: actualByOwner.commun,
@@ -725,13 +772,9 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             isSolo: !user2
         };
     // getDisplayTarget et getMultiplier sont recréés à chaque render ; leurs vraies deps
-    // (timeView, inflationSim, customStart, customEnd, periodOffset) sont déjà listées explicitement.
-    // periodOffset : getMultiplier→getDateRange en dépend → sans lui, les KPIs d'épargne couple
-    // restaient figés sur la période courante en navigant vers le passé (cohérent avec le useMemo voisin).
-    // actualByOwner.* en SCALAIRES (pas l'objet) : `coupleAnalysis` ne se recalcule que si une valeur change,
-    // pas à chaque nouvelle réf de l'objet (le useMemo de parité en recrée un à chaque recalcul).
+    // (timeView, customStart, customEnd, periodOffset) sont déjà listées explicitement.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [config, usersIncome, budgetItems, timeView, inflationSim, customStart, customEnd, periodOffset, actualByOwner.owner0, actualByOwner.owner1, actualByOwner.commun]);
+    }, [config, usersIncome, realMonthlyIncome, budgetItems, timeView, customStart, customEnd, periodOffset, actualByOwner.owner0, actualByOwner.owner1, actualByOwner.commun]);
 
     // [A11Y-PRIVACY-CHAINES-RESTANTES] La liste portait « Poste (312 $ dépassé) » en CHAÎNE, et elle
     // a DEUX consommateurs aux règles opposées : le bandeau à l'écran, qui doit masquer le montant,
@@ -751,7 +794,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         return list;
     // getDisplayTarget est recréé à chaque render ; ses vraies deps sont déjà dans la liste.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [budgetItems, actualsMap, timeView, inflationSim, customStart, customEnd]);
+    }, [budgetItems, actualsMap, timeView, customStart, customEnd]);
 
     const setAppState = useFinanceStore(s => s.setAppState);
 
@@ -859,73 +902,9 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         return transactions.filter(t => t.category === itemToDelete.name).length;
     }, [confirmDeleteId, budgetItems, transactions]);
 
-    const buildAiPayload = () => ({
-        // [BUDGET-INCOME-REAL 2026-07-16] Le diagnostic IA raisonne sur le MÊME revenu que l'utilisateur voit :
-        // la moyenne RÉELLE (paie + divers) des mois pleins passés, PAS le salaire d'onboarding
-        // (`config.users[].netSalary`) — sinon l'IA conseille sur un revenu incohérent avec les tuiles/badge.
-        totalNetIncome: avgRealIncomeDisplay,
-        totalBudget: totalBudgetDisplay,
-        totalSpent: totalSpentDisplay,
-        // TROISIÈME consommateur de `alerts`, révélé par le typecheck en découpant la chaîne : le
-        // prompt du diagnostic IA. Il attend des phrases ; on les compose ICI plutôt que de forcer
-        // les deux autres consommateurs à partager un format qui ne leur convient pas.
-        alerts: alerts.map((a) => `${a.poste} (${formatCAD(a.depassement)} dépassé)`), // MONTANT-HORS-ECRAN
-        categories: budgetItems.map(item => ({
-            name: item.name,
-            nature: item.nature || 'Inconnu',
-            target: getDisplayTarget(item),
-            spent: actualsMap[item.name] || 0,
-        })),
-    });
-
-    const handleAiDiagnosis = () => {
-        if (!apiKey) {
-            showToast("Clé API Google Gemini requise pour le diagnostic IA.", "info");
-            return;
-        }
-        // [PRIVACY-CONTEXTE-IA] (décision Marc 2026-09-05 : MASQUER) Lu à l'instant du geste, comme le
-        // chokepoint du chat ; le modal porte la MÊME garde à l'égress (ceinture) — ici c'est l'UX :
-        // dire pourquoi, plutôt qu'ouvrir un modal qui refuse.
-        if (useFinanceStore.getState().isPrivacyMode) {
-            showToast(MESSAGE_DIAGNOSTIC_MODE_DISCRET, 'info');
-            return;
-        }
-        setShowAiModal(true);
-    };
     const isPrivacyMode = useFinanceStore(s => s.isPrivacyMode);
-    // [AUDIT-SAFETY / revue #608, 3e tour] La carte « Santé Financière du Couple » ne consultait
-    // JAMAIS le mode discret : décomposition fiscale complète (fédéral, QC, RRQ, AE+RQAP, net
-    // disponible) et partage du revenu des DEUX conjoints, en texte ET en `title=`. Un attribut est
-    // la même classe d'angle mort qu'une prop de graphique : invisible au rendu, lisible au DOM et
-    // annoncé par certains lecteurs d'écran. `maskedAttr` sert aux ATTRIBUTS (pas de nœud à
-    // envelopper) ; le texte visible passe par `PrivateAmount`.
-    // Frontière : les $ sont masqués, ainsi que le TAUX MOYEN d'imposition (il désigne la tranche de
-    // revenu). Les ratios de comportement (effort, clé de partage) restent : ils ne disent pas le revenu.
     const maskedAttr = (v: number) => (isPrivacyMode ? MASKED_AMOUNT_LABEL : formatCAD(v));
-
-    const lastProjection = useFinanceStore(s => s.lastProjection);
     const navigateWithFocus = useFinanceStore(s => s.navigateWithFocus);
-    const projectionSummary = useMemo(() => {
-        if (!lastProjection?.chartData?.length) return null;
-        const last = lastProjection.chartData[lastProjection.chartData.length - 1];
-        const monthlyTotalSavings = coupleAnalysis.totalSavings / getMultiplier(); // ramène mensuel
-        const horizonYears = lastProjection.chartData.length / 12;
-        return {
-            estateNetWorth: lastProjection.estateNetWorth ?? last?.NetWorth ?? 0,
-            savingsSensitivity: lastProjection.savingsSensitivity ?? null,
-            finalYear: last?.year ?? now.getFullYear() + Math.round(horizonYears),
-            horizonYears: Math.round(horizonYears),
-            currentMonthlySavings: monthlyTotalSavings,
-        };
-    // getMultiplier est recréé à chaque render ; ses deps (timeView, customStart, customEnd)
-    // sont implicitement couvertes par coupleAnalysis.totalSavings qui se recalcule avec elles.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [lastProjection, coupleAnalysis.totalSavings, now]);
-
-    const driftedManualItems = useMemo(
-        () => findDriftedManualItems(budgetItems, currentPaceByItem),
-        [budgetItems, currentPaceByItem],
-    );
 
     const isPersonFiltered = personFilter !== null && !coupleAnalysis.isSolo;
     const activePersonType = personFilter === 0 ? 'Perso 1' : 'Perso 2';
@@ -942,12 +921,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
     const getDisplayTargetForView = (item: BudgetCategory): number =>
         getDisplayTarget(item) * scaleForItem(item);
-
-    const getDisplayAvgForView = (item: BudgetCategory): number | null => {
-        const base = getDisplayAvg(item);
-        if (base === null) return null;
-        return base * scaleForItem(item);
-    };
 
     const actualsMapForView = useMemo(() => {
         if (!isPersonFiltered) return actualsMap;
@@ -970,13 +943,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             Epargne: filterGroup(groupedItems.Epargne),
         };
     }, [groupedItems, isPersonFiltered, activePersonType]);
-
-    const handleAlignDrifted = () => {
-        if (driftedManualItems.length === 0) return;
-        setBudgetItems(realignItemsToRealAverage(budgetItems, driftedManualItems));
-        /* NOMBRE-NON-MONETAIRE : nombre de postes budgétaires mis à jour */
-        showToast(`${driftedManualItems.length} poste(s) réaligné(s) sur la moyenne réelle.`, 'success');
-    };
 
     const handleSwitchItemToAuto = (itemId: string, avgMonthly: number) => {
         const next = budgetItems.map((b) =>
@@ -1075,7 +1041,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     const nomsCouple: [string, string] | null = coupleAnalysis.user2
         ? [coupleAnalysis.user1?.name || 'P1', coupleAnalysis.user2?.name || 'P2']
         : null;
-    const excedent = avgRealIncomeDisplay - totalBudgetDisplay;
 
     return (
         <div className="space-y-3 sm:space-y-5 stagger-in pb-10">
@@ -1186,30 +1151,18 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                 compact
             />
 
-            {(isPersonFiltered || driftedManualItems.length > 0) && (
+            {isPersonFiltered && (
                 <div
                     aria-label="Actions rapides du budget"
                     className="flex flex-wrap items-center justify-end gap-2"
                 >
-                    {isPersonFiltered && (
-                        <button
-                            type="button"
-                            onClick={() => setPersonFilter(null)}
-                            className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce text-tiny font-medium text-ink-100 hover:bg-fond focus-ring"
-                        >
-                            Vue : {activePersonName} · Voir le couple
-                        </button>
-                    )}
-                    {driftedManualItems.length > 0 && (
-                        <button
-                            type="button"
-                            onClick={handleAlignDrifted}
-                            className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-100 focus-ring whitespace-nowrap"
-                        >
-                            {/* NOMBRE-NON-MONETAIRE : nombre de postes manuels qui s'écartent de leur moyenne */}
-                            Aligner sur le réel ({driftedManualItems.length})
-                        </button>
-                    )}
+                    <button
+                        type="button"
+                        onClick={() => setPersonFilter(null)}
+                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce text-tiny font-medium text-ink-100 hover:bg-fond focus-ring"
+                    >
+                        Vue : {activePersonName} · Voir le couple
+                    </button>
                 </div>
             )}
 
@@ -1247,7 +1200,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                             expandedId={expandedId}
                             onExpandToggle={setExpandedId}
                             getDisplayTarget={getDisplayTargetForView}
-                            getDisplayAvg={getDisplayAvgForView}
                             isSolo={coupleAnalysis.isSolo}
                             splitRatio1={coupleAnalysis.splitRatio1}
                             userNames={[config.users[0].name, config.users[1]?.name ?? '']}
@@ -1268,12 +1220,23 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                     <div data-focus-section="sante">
                         <HealthIndicator compact />
                     </div>
-                    {/* Phase D'.3 — Détail fiscal (fed + QC + RRQ + AE + RQAP) au lieu de la simple
-                        soustraction Brut − Net. [S5-REFONTE-BUDGET] Liste des maquettes + barre visuelle. */}
+                    {/* Phase D'.3 — Détail fiscal (fed + QC + RRQ + AE + RQAP) aligné en priorité
+                        sur la paie réelle détectée dans les transactions, avec repli sur le Profil. */}
                     <section aria-labelledby="sante-budget-titre" className="gf-terminal-card rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">
-                        <div className="flex items-center justify-between gap-2">
-                            <h2 id="sante-budget-titre" className="text-[16px] font-semibold text-ink-50">{coupleAnalysis.isSolo ? 'Santé financière' : 'Santé financière du couple'}</h2>
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold gf-delta-down">
+                        <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                                <h2 id="sante-budget-titre" className="text-[16px] font-semibold text-ink-50">
+                                    {coupleAnalysis.isSolo ? 'Revenus et impôts' : 'Revenus et impôts du couple'}
+                                </h2>
+                                {fiscalBreakdown.grossDisplay > 0 && (
+                                    <p className="text-tiny text-ink-400 mt-0.5">
+                                        {fiscalBreakdown.source === 'real'
+                                            ? (coupleAnalysis.isSolo ? 'Estimation fiscale sur ta paie réelle' : 'Estimation fiscale sur vos paies réelles')
+                                            : 'Basé sur le salaire déclaré au Profil'}
+                                    </p>
+                                )}
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold gf-delta-down shrink-0">
                                 −<PrivateAmount>{`${formatNumber(fiscalBreakdown.averageRate, { decimals: 1 })} %`}</PrivateAmount>
                             </span>
                         </div>
@@ -1321,7 +1284,12 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                         ) : (
                             <dl className="gf-quote-strip grid grid-cols-2 text-tiny">
                                 <div className="gf-quote-cell col-span-2 flex-row justify-between items-center bg-surface-douce px-3 py-2">
-                                    <dt className="text-ink-200 font-medium">Revenus bruts <span className="sr-only">(salaire{coupleAnalysis.isSolo ? '' : 's'} déclaré{coupleAnalysis.isSolo ? '' : 's'})</span></dt>
+                                    <dt className="text-ink-200 font-medium">
+                                        {fiscalBreakdown.source === 'real' ? 'Salaire brut estimé' : 'Revenus bruts'}
+                                        {fiscalBreakdown.source === 'profile' && (
+                                            <span className="sr-only"> (salaire{coupleAnalysis.isSolo ? '' : 's'} déclaré{coupleAnalysis.isSolo ? '' : 's'})</span>
+                                        )}
+                                    </dt>
                                     <dd><PrivateAmount className="font-mono text-body font-bold text-ink-50">{formatCAD(fiscalBreakdown.grossDisplay)}</PrivateAmount></dd>
                                 </div>
                                 <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">Impôt fédéral</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.fedTaxDisplay)}`}</PrivateAmount></dd></div>
@@ -1329,16 +1297,16 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                                 <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">RRQ</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.rrqDisplay)}`}</PrivateAmount></dd></div>
                                 <div className="gf-quote-cell bg-surface-douce px-2.5 py-1.5"><dt className="text-ink-400">AE + RQAP</dt><dd><PrivateAmount className="font-mono font-semibold text-ink-200">{`−${formatCAD(fiscalBreakdown.aeRqapDisplay)}`}</PrivateAmount></dd></div>
                                 <div className="gf-quote-cell col-span-2 flex-row justify-between items-center bg-fond px-3 py-2 font-semibold">
-                                    <dt className="text-ink-50">Revenu net disponible</dt>
-                                    <dd><PrivateAmount className="font-mono text-body font-bold text-success-400">{formatCAD(fiscalBreakdown.netDisplay)}</PrivateAmount></dd>
+                                    <dt className="text-ink-50">{fiscalBreakdown.source === 'real' ? 'Salaire net réel' : 'Revenu net disponible'}</dt>
+                                    <dd><PrivateAmount className="font-mono text-body font-bold text-succes-texte">{formatCAD(fiscalBreakdown.netDisplay)}</PrivateAmount></dd>
                                 </div>
                             </dl>
                         )}
                         <p className="sr-only">Déductions : <PrivateAmount>{`${formatNumber(fiscalBreakdown.averageRate, { decimals: 1 })} %`}</PrivateAmount> en moyenne (<PrivateAmount>{`−${formatCAD(fiscalBreakdown.totalTaxDisplay)}`}</PrivateAmount>)</p>
                     </section>
 
-                    {/* Capacité d'épargne par personne + potentiel combiné. Le détail (effort, parts, sorties,
-                        perso réel), absent des maquettes, reste là, replié. */}
+                    {/* Capacité d'épargne : vue épurée en solo (revenu réel vs dépenses prévues + taux),
+                        et ventilation détaillée par conjoint en mode couple. */}
                     <section aria-labelledby="epargne-possible-titre" className="gf-terminal-card rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">
                         <div className="flex items-center justify-between gap-2">
                             <h2 id="epargne-possible-titre" className="text-[16px] font-semibold text-ink-50">Épargne possible</h2>
@@ -1346,107 +1314,143 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                                 <PrivateAmount>{formatSigned(coupleAnalysis.totalSavings, { withCurrency: true })}</PrivateAmount>
                             </span>
                         </div>
-                        {!isPrivacyMode && coupleAnalysis.totalSavings > 0 && !coupleAnalysis.isSolo && (
-                            <div className="h-2.5 w-full rounded-full bg-surface-douce overflow-hidden flex gap-0.5 p-0.5 gf-bar-grow" aria-hidden="true">
-                                <div
-                                    className="h-full rounded-l-full bg-succes-texte"
-                                    // MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode
-                                    style={{ width: `${Math.max(0, Math.min(100, (Math.max(0, coupleAnalysis.user1Savings) / Math.max(1, Math.max(0, coupleAnalysis.user1Savings) + Math.max(0, coupleAnalysis.user2Savings))) * 100))}%` }}
-                                />
-                                <div
-                                    className="h-full rounded-r-full bg-repere"
-                                    style={{ flex: 1 }}
-                                />
-                            </div>
-                        )}
-                        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-tiny">
-                            <li className="gf-quote-cell rounded-xl border border-bordure bg-surface-douce px-2.5 py-2"><span className="text-ink-300 break-words">{coupleAnalysis.user1.name}</span><PrivateAmount className="font-mono text-body font-bold text-success-400">{formatCAD(coupleAnalysis.user1Savings)}</PrivateAmount></li>
-                            {!coupleAnalysis.isSolo && coupleAnalysis.user2 && (
-                                <li className="gf-quote-cell rounded-xl border border-bordure bg-surface-douce px-2.5 py-2"><span className="text-ink-300 break-words">{coupleAnalysis.user2.name}</span><PrivateAmount className="font-mono text-body font-bold text-success-400">{formatCAD(coupleAnalysis.user2Savings)}</PrivateAmount></li>
-                            )}
-                        </ul>
-                        <div className="sr-only">
-                            <span>Potentiel {coupleAnalysis.isSolo ? '' : 'combiné '}(net)</span>
-                            <PrivateAmount>{formatSigned(coupleAnalysis.totalSavings, { withCurrency: true })}</PrivateAmount>
-                        </div>
-                        <CollapsibleSection title="Détail par personne" variant="lien" headingLevel={3}>
-                            <div className="flex flex-col gap-4">
-                                    {/* User 1 Breakdown */}
-                                    <div className="space-y-2">
-                                        <div className="flex justify-between items-center">
-                                            <span className="text-body font-bold text-ink-50">{coupleAnalysis.user1.name}</span>
-                                            <div className="flex items-center gap-2">
-                                                {coupleAnalysis.splitMode === 'prorata' && (
-                                                    <span className="text-tiny text-ink-400"><PrivateAmount>{(coupleAnalysis.splitRatio1 * 100).toFixed(0)}%</PrivateAmount> (Net)</span>
-                                                )}
-                                                <span className="text-meta text-ink-300 bg-surface-douce border border-bordure px-2 py-0.5 rounded-full" title={EFFORT_BASE_TITLE}>
-                                                    Effort: <PrivateAmount>{coupleAnalysis.user1Income > 0 ? ((coupleAnalysis.user1Contribution / coupleAnalysis.user1Income) * 100).toFixed(0) : 0}%</PrivateAmount> {EFFORT_BASE_LABEL}
-                                                </span>
-                                            </div>
-                                        </div>
-
-                                        <div className="relative h-4 w-full bg-fond border border-bordure rounded-full overflow-hidden flex gf-bar-grow">
-                                            {/* [PRIVACY-RATIOS-DUREES-UNIFORMES] Les largeurs trahissent les ratios commun/perso/épargne : barre neutre en mode discret. */}
-                                            {isPrivacyMode ? <div className="h-full w-full bg-surface-douce" /> : (<>
-                                            <div className="h-full gf-alloc-celi" style={{ width: `${(coupleAnalysis.user1ShareCommon / coupleAnalysis.user1Income) * 100}%` }} title={`Commun: ${maskedAttr(coupleAnalysis.user1ShareCommon)}`}></div>
-                                            <div className="h-full gf-alloc-cash" style={{ width: `${(coupleAnalysis.user1Personal / coupleAnalysis.user1Income) * 100}%` }} title={`Perso: ${maskedAttr(coupleAnalysis.user1Personal)}`}></div>
-                                            <div className="h-full gf-alloc-reer" style={{ flex: 1 }} title={`Épargne: ${maskedAttr(coupleAnalysis.user1Savings)}`}></div>
-                                            </>)}
-                                        </div>
-
-                                        <div className="flex justify-between text-tiny text-ink-300 px-1">
-                                            <div className="flex flex-col">
-                                                <span>Sorties: <PrivateAmount className="text-texte font-bold">{formatCAD(coupleAnalysis.user1Contribution)}</PrivateAmount></span>
-                                                {/* [PH4-E] dépense RÉELLE perso attribuée (vs « Sorties » = part PLANIFIÉE). Masqué en solo (toujours 0). */}
-                                                {!coupleAnalysis.isSolo && (
-                                                    <span className="text-ink-400" title="Dépenses réelles attribuées à ce conjoint (postes Perso, override possible)">Perso réel: <PrivateAmount className="text-texte font-semibold">{formatCAD(coupleAnalysis.user1Actual)}</PrivateAmount></span>
-                                                )}
-                                            </div>
-                                            <div className="flex flex-col items-end">
-                                                <span>Épargne: <PrivateAmount className="text-succes-texte font-bold">{formatCAD(coupleAnalysis.user1Savings)}</PrivateAmount></span>
-                                            </div>
-                                        </div>
+                        {coupleAnalysis.isSolo ? (
+                            <>
+                                <dl className="grid grid-cols-2 gap-2 text-tiny">
+                                    <div className="gf-quote-cell rounded-xl border border-bordure bg-surface-douce px-3 py-2">
+                                        <dt className="text-ink-400">{coupleAnalysis.usingRealIncome ? 'Revenu réel' : 'Revenu déclaré'}</dt>
+                                        <dd><PrivateAmount className="font-mono text-body font-bold text-ink-50">{formatCAD(coupleAnalysis.totalIncome)}</PrivateAmount></dd>
                                     </div>
-
-                                    {/* User 2 Breakdown */}
-                                    {!coupleAnalysis.isSolo && coupleAnalysis.user2 && (
-                                        <div className="space-y-2 pt-2 border-t border-bordure">
-                                            <div className="flex justify-between items-center">
-                                                <span className="text-body font-bold text-repere">{coupleAnalysis.user2.name}</span>
-                                                <div className="flex items-center gap-2">
-                                                    {coupleAnalysis.splitMode === 'prorata' && (
-                                                        <span className="text-tiny text-ink-400"><PrivateAmount>{((1 - coupleAnalysis.splitRatio1) * 100).toFixed(0)}%</PrivateAmount> (Net)</span>
-                                                    )}
-                                                    <span className="text-meta text-ink-300 bg-surface-douce border border-bordure px-2 py-0.5 rounded-full" title={EFFORT_BASE_TITLE}>
-                                                        Effort: <PrivateAmount>{coupleAnalysis.user2Income > 0 ? ((coupleAnalysis.user2Contribution / coupleAnalysis.user2Income) * 100).toFixed(0) : 0}%</PrivateAmount> {EFFORT_BASE_LABEL}
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            <div className="relative h-4 w-full bg-fond border border-bordure rounded-full overflow-hidden flex gf-bar-grow">
-                                                {/* [PRIVACY-RATIOS-DUREES-UNIFORMES] Les largeurs trahissent les ratios commun/perso/épargne : barre neutre en mode discret. */}
-                                                {isPrivacyMode ? <div className="h-full w-full bg-surface-douce" /> : (<>
-                                                <div className="h-full gf-alloc-nonreg" style={{ width: `${(coupleAnalysis.user2ShareCommon / coupleAnalysis.user2Income) * 100}%` }} title={`Commun: ${maskedAttr(coupleAnalysis.user2ShareCommon)}`}></div>
-                                                <div className="h-full gf-alloc-immo" style={{ width: `${(coupleAnalysis.user2Personal / coupleAnalysis.user2Income) * 100}%` }} title={`Perso: ${maskedAttr(coupleAnalysis.user2Personal)}`}></div>
-                                                <div className="h-full gf-alloc-reer" style={{ flex: 1 }} title={`Épargne: ${maskedAttr(coupleAnalysis.user2Savings)}`}></div>
-                                                </>)}
-                                            </div>
-
-                                            <div className="flex justify-between text-tiny text-ink-300 px-1">
-                                                <div className="flex flex-col">
-                                                    <span>Sorties: <PrivateAmount className="text-texte font-bold">{formatCAD(coupleAnalysis.user2Contribution)}</PrivateAmount></span>
-                                                    {/* [PH4-E] dépense RÉELLE perso attribuée (vs « Sorties » = part PLANIFIÉE) */}
-                                                    <span className="text-ink-400" title="Dépenses réelles attribuées à ce conjoint (postes Perso, override possible)">Perso réel: <PrivateAmount className="text-texte font-semibold">{formatCAD(coupleAnalysis.user2Actual)}</PrivateAmount></span>
-                                                </div>
-                                                <div className="flex flex-col items-end">
-                                                    <span>Épargne: <PrivateAmount className="text-succes-texte font-bold">{formatCAD(coupleAnalysis.user2Savings)}</PrivateAmount></span>
-                                                </div>
-                                            </div>
-                                        </div>
+                                    <div className="gf-quote-cell rounded-xl border border-bordure bg-surface-douce px-3 py-2">
+                                        <dt className="text-ink-400">Dépenses prévues</dt>
+                                        <dd><PrivateAmount className="font-mono text-body font-bold text-ink-50">{formatCAD(coupleAnalysis.totalPlannedExpenses)}</PrivateAmount></dd>
+                                    </div>
+                                </dl>
+                                {coupleAnalysis.savingsRatePct !== null && (
+                                    <div className="flex items-center justify-between text-meta text-ink-300 px-0.5">
+                                        <span>Taux d&apos;épargne prévu</span>
+                                        <PrivateAmount className={`font-mono font-semibold ${coupleAnalysis.totalSavings >= 0 ? 'text-succes-texte' : 'text-erreur-texte'}`}>
+                                            {`${coupleAnalysis.savingsRatePct} %`}
+                                        </PrivateAmount>
+                                    </div>
+                                )}
+                            </>
+                        ) : (
+                            <>
+                                {!isPrivacyMode && coupleAnalysis.totalSavings > 0 && (
+                                    <div className="h-2.5 w-full rounded-full bg-surface-douce overflow-hidden flex gap-0.5 p-0.5 gf-bar-grow" aria-hidden="true">
+                                        <div
+                                            className="h-full rounded-l-full bg-succes-texte"
+                                            // MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode
+                                            style={{ width: `${Math.max(0, Math.min(100, (Math.max(0, coupleAnalysis.user1Savings) / Math.max(1, Math.max(0, coupleAnalysis.user1Savings) + Math.max(0, coupleAnalysis.user2Savings))) * 100))}%` }}
+                                        />
+                                        <div
+                                            className="h-full rounded-r-full bg-repere"
+                                            style={{ flex: 1 }}
+                                        />
+                                    </div>
+                                )}
+                                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-tiny">
+                                    <li className="gf-quote-cell rounded-xl border border-bordure bg-surface-douce px-2.5 py-2">
+                                        <span className="text-ink-300 break-words">{coupleAnalysis.user1.name}</span>
+                                        <PrivateAmount className={`font-mono text-body font-bold ${coupleAnalysis.user1Savings >= 0 ? 'text-succes-texte' : 'text-erreur-texte'}`}>{formatCAD(coupleAnalysis.user1Savings)}</PrivateAmount>
+                                    </li>
+                                    {coupleAnalysis.user2 && (
+                                        <li className="gf-quote-cell rounded-xl border border-bordure bg-surface-douce px-2.5 py-2">
+                                            <span className="text-ink-300 break-words">{coupleAnalysis.user2.name}</span>
+                                            <PrivateAmount className={`font-mono text-body font-bold ${coupleAnalysis.user2Savings >= 0 ? 'text-succes-texte' : 'text-erreur-texte'}`}>{formatCAD(coupleAnalysis.user2Savings)}</PrivateAmount>
+                                        </li>
                                     )}
+                                </ul>
+                                <div className="sr-only">
+                                    <span>Potentiel combiné (net)</span>
+                                    <PrivateAmount>{formatSigned(coupleAnalysis.totalSavings, { withCurrency: true })}</PrivateAmount>
+                                </div>
+                                <CollapsibleSection title="Détail par personne" variant="lien" headingLevel={3}>
+                                    <div className="flex flex-col gap-4">
+                                        {(() => {
+                                            const effortLabel = coupleAnalysis.usingRealIncome ? 'du revenu réel' : EFFORT_BASE_LABEL;
+                                            const effortTitle = coupleAnalysis.usingRealIncome
+                                                ? 'Part du revenu réel mensuel qui part en dépenses, commun + perso.'
+                                                : EFFORT_BASE_TITLE;
+                                            const u1CommonPct = coupleAnalysis.user1Income > 0 ? Math.min(100, (coupleAnalysis.user1ShareCommon / coupleAnalysis.user1Income) * 100) : 0;
+                                            const u1PersoPct = coupleAnalysis.user1Income > 0 ? Math.min(100 - u1CommonPct, (coupleAnalysis.user1Personal / coupleAnalysis.user1Income) * 100) : 0;
+                                            const u2CommonPct = coupleAnalysis.user2Income > 0 ? Math.min(100, (coupleAnalysis.user2ShareCommon / coupleAnalysis.user2Income) * 100) : 0;
+                                            const u2PersoPct = coupleAnalysis.user2Income > 0 ? Math.min(100 - u2CommonPct, (coupleAnalysis.user2Personal / coupleAnalysis.user2Income) * 100) : 0;
+                                            return (
+                                                <>
+                                                    <div className="space-y-2">
+                                                        <div className="flex justify-between items-center">
+                                                            <span className="text-body font-bold text-ink-50">{coupleAnalysis.user1.name}</span>
+                                                            <div className="flex items-center gap-2">
+                                                                {coupleAnalysis.splitMode === 'prorata' && (
+                                                                    <span className="text-tiny text-ink-400"><PrivateAmount>{(coupleAnalysis.splitRatio1 * 100).toFixed(0)}%</PrivateAmount> (Net)</span>
+                                                                )}
+                                                                <span className="text-meta text-ink-300 bg-surface-douce border border-bordure px-2 py-0.5 rounded-full" title={effortTitle}>
+                                                                    Effort: <PrivateAmount>{coupleAnalysis.user1Income > 0 ? ((coupleAnalysis.user1Contribution / coupleAnalysis.user1Income) * 100).toFixed(0) : 0}%</PrivateAmount> {effortLabel}
+                                                                </span>
+                                                            </div>
+                                                        </div>
 
-                            </div>
-                        </CollapsibleSection>
+                                                        <div className="relative h-4 w-full bg-fond border border-bordure rounded-full overflow-hidden flex gf-bar-grow">
+                                                            {isPrivacyMode ? <div className="h-full w-full bg-surface-douce" /> : (<>
+                                                                <div className="h-full gf-alloc-celi" style={{ width: `${u1CommonPct}%` }} title={`Commun: ${maskedAttr(coupleAnalysis.user1ShareCommon)}`} />
+                                                                <div className="h-full gf-alloc-cash" style={{ width: `${u1PersoPct}%` }} title={`Perso: ${maskedAttr(coupleAnalysis.user1Personal)}`} />
+                                                                <div className="h-full gf-alloc-reer" style={{ flex: 1 }} title={`Épargne: ${maskedAttr(coupleAnalysis.user1Savings)}`} />
+                                                            </>)}
+                                                        </div>
+
+                                                        <div className="flex justify-between text-tiny text-ink-300 px-1">
+                                                            <div className="flex flex-col">
+                                                                <span>Sorties: <PrivateAmount className="text-texte font-bold">{formatCAD(coupleAnalysis.user1Contribution)}</PrivateAmount></span>
+                                                                <span className="text-ink-400" title="Dépenses réelles attribuées à ce conjoint (postes Perso, override possible)">Perso réel: <PrivateAmount className="text-texte font-semibold">{formatCAD(coupleAnalysis.user1Actual)}</PrivateAmount></span>
+                                                            </div>
+                                                            <div className="flex flex-col items-end">
+                                                                <span>Épargne: <PrivateAmount className={`${coupleAnalysis.user1Savings >= 0 ? 'text-succes-texte' : 'text-erreur-texte'} font-bold`}>{formatCAD(coupleAnalysis.user1Savings)}</PrivateAmount></span>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {coupleAnalysis.user2 && (
+                                                        <div className="space-y-2 pt-2 border-t border-bordure">
+                                                            <div className="flex justify-between items-center">
+                                                                <span className="text-body font-bold text-repere">{coupleAnalysis.user2.name}</span>
+                                                                <div className="flex items-center gap-2">
+                                                                    {coupleAnalysis.splitMode === 'prorata' && (
+                                                                        <span className="text-tiny text-ink-400"><PrivateAmount>{((1 - coupleAnalysis.splitRatio1) * 100).toFixed(0)}%</PrivateAmount> (Net)</span>
+                                                                    )}
+                                                                    <span className="text-meta text-ink-300 bg-surface-douce border border-bordure px-2 py-0.5 rounded-full" title={effortTitle}>
+                                                                        Effort: <PrivateAmount>{coupleAnalysis.user2Income > 0 ? ((coupleAnalysis.user2Contribution / coupleAnalysis.user2Income) * 100).toFixed(0) : 0}%</PrivateAmount> {effortLabel}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="relative h-4 w-full bg-fond border border-bordure rounded-full overflow-hidden flex gf-bar-grow">
+                                                                {isPrivacyMode ? <div className="h-full w-full bg-surface-douce" /> : (<>
+                                                                    <div className="h-full gf-alloc-nonreg" style={{ width: `${u2CommonPct}%` }} title={`Commun: ${maskedAttr(coupleAnalysis.user2ShareCommon)}`} />
+                                                                    <div className="h-full gf-alloc-immo" style={{ width: `${u2PersoPct}%` }} title={`Perso: ${maskedAttr(coupleAnalysis.user2Personal)}`} />
+                                                                    <div className="h-full gf-alloc-reer" style={{ flex: 1 }} title={`Épargne: ${maskedAttr(coupleAnalysis.user2Savings)}`} />
+                                                                </>)}
+                                                            </div>
+
+                                                            <div className="flex justify-between text-tiny text-ink-300 px-1">
+                                                                <div className="flex flex-col">
+                                                                    <span>Sorties: <PrivateAmount className="text-texte font-bold">{formatCAD(coupleAnalysis.user2Contribution)}</PrivateAmount></span>
+                                                                    <span className="text-ink-400" title="Dépenses réelles attribuées à ce conjoint (postes Perso, override possible)">Perso réel: <PrivateAmount className="text-texte font-semibold">{formatCAD(coupleAnalysis.user2Actual)}</PrivateAmount></span>
+                                                                </div>
+                                                                <div className="flex flex-col items-end">
+                                                                    <span>Épargne: <PrivateAmount className={`${coupleAnalysis.user2Savings >= 0 ? 'text-succes-texte' : 'text-erreur-texte'} font-bold`}>{formatCAD(coupleAnalysis.user2Savings)}</PrivateAmount></span>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </>
+                                            );
+                                        })()}
+                                    </div>
+                                </CollapsibleSection>
+                            </>
+                        )}
                     </section>
 
                     {/* [PH4-A] Parité Budget ↔ Transactions : trous de rapprochement (règle unique
@@ -1749,82 +1753,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                         Réel par mois, hors transferts et doublons. Dernier mois en cours exclu des moyennes.
                     </p>
                 </CollapsibleSection>
-            )}
-
-            {/* [S5-REFONTE-BUDGET] Outils absents des maquettes, gardés repliés : diagnostic IA, écart
-                budget / revenu moyen, simulateur d'inflation, impact à long terme. */}
-            <CollapsibleSection title="Outils du budget" subtitle="Diagnostic IA, simulateur d'inflation, impact à long terme" headingLevel={2}>
-                <div className="flex flex-col gap-4">
-                    <div className="flex flex-wrap items-center gap-3">
-                        <button type="button" onClick={handleAiDiagnosis} className="touch-target h-11 px-4 rounded-full gf-chip gf-chip-active text-body font-bold focus-ring">
-                            Diagnostic
-                        </button>
-                        <span className={`h-8 px-3 rounded-full border text-meta font-semibold flex items-center ${excedent >= 0 ? 'gf-delta-up' : 'gf-delta-down'}`}>
-                            {excedent >= 0 ? 'Excédentaire' : 'Déficitaire'}
-                            <PrivateAmount className="ml-1 tabular-nums">{formatCAD(excedent)}</PrivateAmount>
-                        </span>
-                        <span className="text-meta text-ink-400">revenu moyen face au budget prévu, {timeView === 'MONTH' ? 'Vision tactique (Mois en cours)' : timeView === 'QUARTER' ? 'Vision trimestrielle (Objectifs ×3)' : timeView === 'YEAR' ? 'Vision stratégique (Objectifs ×12)' : 'Période personnalisée'}</span>
-                    </div>
-                    {/* Simulateur d'inflation — toggle inline (avant: caché en hover sur Card 1) */}
-                    <details className="gf-terminal-card bg-surface/40 rounded-card border border-bordure group">
-                        <summary className="touch-target cursor-pointer px-4 py-2 text-meta text-ink-300 hover:text-ink-50 transition-colors flex items-center justify-between focus-ring">
-                            <span>Simulateur d'inflation {inflationSim > 0 && <Badge variant="warning" size="sm" className="ml-2">+{inflationSim}%</Badge>}</span>
-                            <span className="text-ink-400 group-open:rotate-180 transition-transform" aria-hidden="true">▾</span>
-                        </summary>
-                        <div className="px-4 pb-4 pt-2 border-t border-bordure">
-                            <label className="flex justify-between text-meta text-ink-300 mb-2">
-                                <span>Hausse des dépenses simulée</span>
-                                <span className="text-warning-400 font-bold">+{inflationSim}%</span>
-                            </label>
-                            <input
-                                type="range" min="0" max="20" step="1"
-                                value={inflationSim} onChange={e => setInflationSim(Number(e.target.value))}
-                                className="w-full h-1 bg-dark rounded-lg appearance-none cursor-pointer accent-warning-500"
-                                aria-label="Simulateur d'inflation"
-                            />
-                            <p className="text-tiny text-ink-400 mt-2">Applique un multiplicateur sur les cibles non-Épargne pour estimer l'impact de l'inflation.</p>
-                        </div>
-                    </details>
-
-                    {/* PROJECTION LINK (Wiring 2026-05) — mode strict */}
-                    {!projectionSummary && (
-                        <ProjectionRequired feature="L'impact à long terme du budget" />
-                    )}
-                    {projectionSummary && (
-                        <button
-                            type="button"
-                            onClick={() => navigateWithFocus(TabEnum.FUTURE)}
-                            className="touch-target gf-terminal-card bg-surface-douce border border-bordure-champ rounded-card p-4 flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between w-full text-left hover:bg-surface-douce transition-colors focus-ring"
-                            title="Ouvrir FutureProjection"
-                        >
-                            <div>
-                                <div className="text-tiny uppercase font-bold text-info-400 tracking-widest mb-1">Impact à long terme →</div>
-                                <PrivateAmount as="div" className="text-2xl font-black text-texte">
-                                    {formatCAD(projectionSummary.estateNetWorth)}
-                                </PrivateAmount>
-                                <div className="text-tiny text-ink-400 mt-1">
-                                    Patrimoine successoral projeté, avec rentes RRQ/PSV, en {projectionSummary.finalYear} (FutureProjection actif).
-                                </div>
-                                {projectionSummary.savingsSensitivity && (
-                                    <PrivateAmount as="div" className="text-tiny text-ink-300 mt-2">
-                                        Sensibilité : {formatCAD(projectionSummary.savingsSensitivity.extraMonthlySavings)}/mois d'épargne en plus donnerait{' '}
-                                        <span className="font-bold text-info-300">{formatSigned(projectionSummary.savingsSensitivity.deltaEstateNetWorth, { withCurrency: true })}</span>
-                                        {' '}à la fin — calculé par la projection, pas par une formule.
-                                    </PrivateAmount>
-                                )}
-                            </div>
-                        </button>
-                    )}
-
-                </div>
-            </CollapsibleSection>
-
-            {showAiModal && (
-                <BudgetAiModal
-                    apiKey={apiKey}
-                    payload={buildAiPayload()}
-                    onClose={() => setShowAiModal(false)}
-                />
             )}
         </div>
     );
