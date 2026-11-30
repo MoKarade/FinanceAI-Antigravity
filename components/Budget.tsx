@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Transaction, BudgetConfig, BudgetCategory, RecurringItem, Tab as TabEnum } from '../types';
+import { Transaction, BudgetConfig, BudgetCategory, CategorizationRule, RecurringItem, Tab as TabEnum } from '../types';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { ProjectionRequired } from './ui/ProjectionRequired';
 import { PrivateAmount } from './ui/PrivateAmount';
@@ -15,8 +15,8 @@ import { Icon } from './ui/Icon';
 import { Badge } from './ui/Badge';
 import { formatCAD, formatSigned, formatNumber } from '../utils/format';
 import { computeBudgetParity, matchTransactionToCategory, computeActualByOwner, isSavingsNature, type OrphanCategory } from '../utils/budget';
-import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, historicalMonthlyAverage } from '../utils/budgetSync';
-import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome } from '../services/budgetAutoSync';
+import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, computeCurrentMonthlyPaceByCategory, historicalMonthlyAverage } from '../utils/budgetSync';
+import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome, autoUpgradeUncategorizedExpenses, findUnclassifiedExpenses, reclassifyExpensesAsCategory } from '../services/budgetAutoSync';
 import { computeMonthlyBudgetForecast } from '../services/budgetForecast';
 import { BudgetForecastCard } from './budget/BudgetForecastCard';
 import { maybeRunDailyFintableSync } from '../services/fintable/autoSync';
@@ -48,6 +48,7 @@ interface BudgetProps {
 // main était retiré en quelques clics de navigation (finding panel silent-failure 2026-07-15).
 let _budgetFullSyncDoneThisLoad = false;
 const EMPTY_SUBS: RecurringItem[] = [];
+const EMPTY_RULES: CategorizationRule[] = [];
 
 // [BUDGET-INCOME-WINDOW-UTC-OFFBYONE] Date locale → chaîne `YYYY-MM-DD` SANS passer par
 // `.toISOString()` : cette dernière convertit en UTC d'abord, donc une fin de journée locale
@@ -531,6 +532,31 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         ? monthlyForecast.salaryTracking
         : null;
 
+    const lastAutoUpgradeSigRef = useRef<string>('');
+    const categorizationRules = useFinanceStore(s => s.categorizationRules) ?? EMPTY_RULES;
+
+    useEffect(() => {
+        if (transactions.length === 0) return;
+        const storeTransactions = useFinanceStore.getState().transactions;
+        if (storeTransactions !== transactions) return;
+        const sig = `${transactions.length}:${transactions[0]?.id}:${transactions[transactions.length - 1]?.id}:${budgetItems.length}`;
+        if (lastAutoUpgradeSigRef.current === sig) return;
+        lastAutoUpgradeSigRef.current = sig;
+
+        const res = autoUpgradeUncategorizedExpenses(transactions, categorizationRules, budgetItems);
+        if (res.changed) {
+            setAppState({ transactions: res.transactions });
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transactions, budgetItems, categorizationRules]);
+
+    const unclassifiedExpenses = useMemo(() => {
+        const { startStr, endStr } = getDateRangeStrings();
+        return findUnclassifiedExpenses(transactions, { startStr, endStr });
+    // getDateRangeStrings dépend de timeView, customStart, customEnd, periodOffset et now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [transactions, timeView, customStart, customEnd, periodOffset, now]);
+
     const unclassifiedDeposits = useMemo(() => {
         const { startStr, endStr } = getDateRangeStrings();
         return findUnclassifiedPositiveDeposits(transactions, { startStr, endStr });
@@ -879,9 +905,14 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [lastProjection, coupleAnalysis.totalSavings, now]);
 
+    const currentPaceByItem = useMemo(
+        () => computeCurrentMonthlyPaceByCategory(transactions, budgetItems.map((i) => i.name), now),
+        [transactions, budgetItems, now],
+    );
+
     const driftedManualItems = useMemo(
-        () => findDriftedManualItems(budgetItems, avg12ByItem),
-        [budgetItems, avg12ByItem],
+        () => findDriftedManualItems(budgetItems, currentPaceByItem),
+        [budgetItems, currentPaceByItem],
     );
 
     const autoCount = useMemo(
@@ -1030,6 +1061,31 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         /* NOMBRE-NON-MONETAIRE : nombre de transactions classées en revenu */
         showToast(
             `${res.updatedCount} transaction(s) classée(s) en « ${targetCategory} »${res.ruleAdded ? ' et règle mémorisée.' : '.'}`,
+            'success',
+        );
+    };
+
+    const handleReclassifyExpenseGroup = (
+        groupKey: string,
+        payeeLabel: string,
+        targetCategory: string,
+    ) => {
+        const existingRules = useFinanceStore.getState().categorizationRules ?? [];
+        const res = reclassifyExpensesAsCategory(
+            transactions,
+            existingRules,
+            groupKey,
+            payeeLabel,
+            targetCategory,
+        );
+        if (res.updatedCount === 0) return;
+        setAppState({
+            transactions: res.transactions,
+            categorizationRules: res.categorizationRules,
+        });
+        /* NOMBRE-NON-MONETAIRE : nombre de dépenses classées */
+        showToast(
+            `${res.updatedCount} dépense(s) classée(s) en « ${targetCategory} »${res.ruleAdded ? ' et règle mémorisée.' : '.'}`,
             'success',
         );
     };
@@ -1265,7 +1321,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                             onUpdateItem={handleUpdateItem}
                             onDeleteItem={handleDeleteItem}
                             onAddItem={handleAddItem}
-                            avgMonthlyMap={avg12ByItem}
+                            avgMonthlyMap={currentPaceByItem}
                             onSwitchToAuto={handleSwitchItemToAuto}
                             // [REFONTE-NAV-L5] Cross-link poste → Transactions filtrées sur la catégorie.
                             onViewTransactions={(name) => navigateWithFocus(TabEnum.TRANSACTIONS, `category:${name}`)}
@@ -1461,7 +1517,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
                     {/* [PH4-A] Parité Budget ↔ Transactions : trous de rapprochement (règle unique
                         `matchTransactionToCategory`). Empty-state honnête si tout est rapproché. */}
-                    {(orphanCategories.length > 0 || itemsWithoutTransactions.length > 0 || (unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.groups.length > 0)) ? (
+                    {(orphanCategories.length > 0 || itemsWithoutTransactions.length > 0 || (unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.groups.length > 0) || (unclassifiedExpenses.scope === 'period' && unclassifiedExpenses.groups.length > 0)) ? (
                         <section aria-labelledby="parite-titre" className="gf-terminal-card rounded-2xl border border-warning-400/35 bg-alerte-fond/40 p-4 lg:p-5 flex flex-col gap-2.5">
                             <h2 id="parite-titre" className="sr-only">Parité Budget ↔ Transactions</h2>
                             {orphanCategories.length > 0 && (
@@ -1564,6 +1620,49 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                                         ))}
                                     </ul>
                                     <p className="text-meta text-ink-400">Ces entrées comptent déjà dans ton revenu réel : classe-les ici si tu veux préciser leur libellé dans la ventilation.</p>
+                                </div>
+                            )}
+                            {unclassifiedExpenses.scope === 'period' && unclassifiedExpenses.groups.length > 0 && (
+                                <div className={`flex flex-col gap-2 ${(orphanCategories.length > 0 || itemsWithoutTransactions.length > 0 || (unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.groups.length > 0)) ? 'pt-2.5 border-t border-bordure' : ''}`}>
+                                    <h3 className="text-body font-semibold text-alerte-texte">
+                                        Dépenses à classer
+                                    </h3>
+                                    <ul className="flex flex-col gap-2">
+                                        {unclassifiedExpenses.groups.map((g) => (
+                                            <li
+                                                key={g.groupKey}
+                                                className="flex flex-col gap-2 rounded-xl border border-bordure bg-surface px-3 py-2"
+                                            >
+                                                <div className="flex items-center justify-between gap-2 text-body">
+                                                    <PrivateText quoi="marchand" className="text-ink-100 break-words min-w-0 flex-1 font-medium">
+                                                        {g.payeeLabel}
+                                                    </PrivateText>
+                                                    <span className="font-mono text-ink-100 shrink-0">
+                                                        {/* NOMBRE-NON-MONETAIRE : nombre d'occurrences d'une dépense */}
+                                                        {g.count > 1 ? `(${g.count}×) · ` : ''}
+                                                        <PrivateAmount>{formatCAD(g.total)}</PrivateAmount>
+                                                    </span>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {(['Logement', 'Épicerie', 'Transport', 'Abonnements', 'Santé', 'Loisirs'] as const).map((catName, idx) => (
+                                                        <button
+                                                            key={catName}
+                                                            type="button"
+                                                            onClick={() => handleReclassifyExpenseGroup(g.groupKey, g.payeeLabel, catName)}
+                                                            className={
+                                                                idx === 0
+                                                                    ? 'touch-target min-h-11 px-2.5 py-1 rounded-lg border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring'
+                                                                    : 'touch-target min-h-11 px-2.5 py-1 rounded-lg border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring'
+                                                            }
+                                                        >
+                                                            {catName}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <p className="text-meta text-ink-400">Classe ces dépenses en 1 clic pour mettre à jour tes postes et la détection automatique.</p>
                                 </div>
                             )}
                         </section>

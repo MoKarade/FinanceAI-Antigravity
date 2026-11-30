@@ -5,6 +5,9 @@ import {
     realignItemsToRealAverage,
     findUnclassifiedPositiveDeposits,
     reclassifyDepositsAsIncome,
+    autoUpgradeUncategorizedExpenses,
+    findUnclassifiedExpenses,
+    reclassifyExpensesAsCategory,
 } from '../../services/budgetAutoSync';
 import type { BudgetCategory, CategorizationRule, Transaction } from '../../types';
 
@@ -121,5 +124,40 @@ describe('budgetAutoSync', () => {
         expect(r3.updatedCount).toBe(1);
         expect(r3.ruleAdded).toBe(true);
         expect(r3.transactions.find((t) => t.id === 6)?.category).toBe('Remboursement');
+    });
+
+    it('reclasse automatiquement les dépenses non catégorisées connues et isole les dépenses à classer en 1 clic', () => {
+        const transactions: Transaction[] = [
+            { id: 1, date: '2026-09-01', payee: 'HYDRO-QUEBEC', amount: -120, category: 'Non catégorisé', status: 'processed' },
+            { id: 2, date: '2026-09-02', payee: 'Virement Interac', amount: -1600, category: 'Autre', status: 'processed' },
+            { id: 3, date: '2026-09-10', payee: 'Virement Interac', amount: -45, category: 'Autre', status: 'processed' },
+            { id: 4, date: '2026-09-12', payee: 'DEPOT NON CLASSE', amount: 500, category: 'Non catégorisé', status: 'processed' },
+        ] as unknown as Transaction[];
+
+        const upgraded = autoUpgradeUncategorizedExpenses(transactions, [], []);
+        expect(upgraded.changed).toBe(true);
+        expect(upgraded.upgradedCount).toBe(1);
+        expect(upgraded.transactions[0].category).toBe('Logement');
+        // Ne touche ni à Autre ni aux entrées positives
+        expect(upgraded.transactions[1].category).toBe('Autre');
+        expect(upgraded.transactions[3].category).toBe('Non catégorisé');
+
+        const found = findUnclassifiedExpenses(upgraded.transactions, { startStr: '2026-09-01', endStr: '2026-09-30' });
+        expect(found.groups).toHaveLength(2);
+        expect(found.groups[0].total).toBe(1600);
+        expect(found.groups[0].isGenericChannel).toBe(true);
+
+        const reclassified = reclassifyExpensesAsCategory(
+            upgraded.transactions,
+            [],
+            found.groups[0].groupKey,
+            found.groups[0].payeeLabel,
+            'Logement',
+        );
+        expect(reclassified.updatedCount).toBe(1);
+        // Canal générique : ne crée pas une règle globale écrasant les petits Interac de 45 $
+        expect(reclassified.ruleAdded).toBe(false);
+        expect(reclassified.transactions.find((t) => t.id === 2)?.category).toBe('Logement');
+        expect(reclassified.transactions.find((t) => t.id === 3)?.category).toBe('Autre');
     });
 });

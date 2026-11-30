@@ -10,9 +10,19 @@ import { Transaction } from "../types";
  * 83/97 « transferts » étaient en fait des Interac/mouvements externes).
  */
 export const isInternalTransferLabel = (text: string): boolean => {
-  const t = (text || '').toLowerCase();
-  if (/interac|e-transfer/.test(t)) return false;          // paiement/revenu entre personnes
-  if (/money transfer|funds transfer/.test(t)) return false; // mouvement externe (envoi/réception)
+  const t = (text || '')
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+  if (/interac|e-?transfer|\bemt\b/.test(t)) return false;          // paiement/revenu entre personnes
+  if (/money transfer|funds transfer/.test(t)) return false;         // mouvement externe (envoi/réception)
+  if (/\b(loyer|bail|rent|hypotheque|mortgage)\b/.test(t)) return false; // loyer/hypothèque jamais un transfert interne
+  if (
+    /\bvirement\s+(envoye|recu|sortant)\s+(a|de)\b/.test(t)
+    && !/\b(conjoint|epargne|celi|reer|celiapp|reee|disnat|wealthsimple|questrade|interne|compte)\b/.test(t)
+  ) {
+    return false;
+  }
   return /virement|transfert|transfer/.test(t);            // vrai transfert interne (incl. AccèsD)
 };
 

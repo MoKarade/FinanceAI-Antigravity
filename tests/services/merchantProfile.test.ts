@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     buildMerchantProfiles,
+    isGenericBankingChannelKey,
     merchantKey,
     profileForPayee,
 } from '../../services/transactions/merchantProfile';
@@ -41,6 +42,17 @@ describe('merchantKey — identité robuste aux suffixes de relevé', () => {
     it('rend une clé vide pour un libellé vide', () => {
         expect(merchantKey('')).toBe('');
         expect(merchantKey('   ')).toBe('');
+    });
+
+    it('nettoie les préfixes bancaires QC/CA et identifie les canaux génériques', () => {
+        expect(merchantKey('Paiement facture - AccèsD Internet / HYDRO-QUEBEC')).toBe('HYDRO QUEBEC');
+        expect(merchantKey('Paiement préautorisé / Gestion Immobilière ABC')).toBe('GESTION IMMOBILIERE');
+        expect(merchantKey('Virement Interac à Jean Tremblay')).toBe('JEAN TREMBLAY');
+        expect(merchantKey('Virement Interac')).toBe('VIREMENT INTERAC');
+        expect(merchantKey('Chèque #104')).toBe('CHEQUE');
+        expect(isGenericBankingChannelKey(merchantKey('Virement Interac'))).toBe(true);
+        expect(isGenericBankingChannelKey(merchantKey('Chèque #104'))).toBe(true);
+        expect(isGenericBankingChannelKey(merchantKey('Virement Interac à Jean Tremblay'))).toBe(false);
     });
 });
 

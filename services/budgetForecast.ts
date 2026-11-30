@@ -637,6 +637,9 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
 
     const billsByCategory = new Map<string, DetectedRecurringBill[]>();
     const billDueInMonthByCategory = new Map<string, number>();
+    const billExpectedTotalByCategory = new Map<string, number>();
+    const billPaidTotalByCategory = new Map<string, number>();
+    const matchedBillIndices = new Set<number>();
     const subCategories = new Set<string>();
 
     for (const s of subscriptions) {
@@ -644,17 +647,29 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
         if (k) subCategories.add(k);
     }
 
-    for (const b of detectedBills) {
-        const catName = matchCategoryToName(b.category, budgetNames) ?? b.category;
-        const list = billsByCategory.get(catName) ?? [];
+    for (let idx = 0; idx < detectedBills.length; idx++) {
+        const b = detectedBills[idx];
+        const matchedCat = matchCategoryToName(b.category, budgetNames);
+        if (!matchedCat) continue;
+        matchedBillIndices.add(idx);
+        const list = billsByCategory.get(matchedCat) ?? [];
         list.push(b);
-        billsByCategory.set(catName, list);
+        billsByCategory.set(matchedCat, list);
         if (occurrencesInCalendarMonth(b, year, month).length > 0) {
-            billDueInMonthByCategory.set(catName, (billDueInMonthByCategory.get(catName) ?? 0) + b.remainingThisMonthAmount);
+            billDueInMonthByCategory.set(matchedCat, (billDueInMonthByCategory.get(matchedCat) ?? 0) + b.remainingThisMonthAmount);
+            billExpectedTotalByCategory.set(
+                matchedCat,
+                (billExpectedTotalByCategory.get(matchedCat) ?? 0) + b.occurrencesExpectedThisMonth * b.averageAmount,
+            );
+            billPaidTotalByCategory.set(
+                matchedCat,
+                (billPaidTotalByCategory.get(matchedCat) ?? 0) + b.occurrencesPaidThisMonth * b.averageAmount,
+            );
         }
     }
 
     const months = fullHistoryMonths(transactions as Transaction[], refDate);
+    const recent3 = months.slice(-3);
     const catStats = buildCategoryHistoryStats(transactions, budgetNames, months);
 
     let fixedSpent = 0;
@@ -681,34 +696,76 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
         const hasFixedStats = Boolean(stats && stats.activeMonths >= 2 && stats.avgTxPerActiveMonth <= 2 && stats.cv <= 0.2);
         const isFixed = KNOWN_FIXED_CATEGORIES.has(key) || subCategories.has(key) || hasFixedStats;
 
+        const recentVals = recent3.map((m) => Math.max(0, stats?.monthlyTotals.get(m) ?? 0));
+        const prev1 = recentVals[recentVals.length - 1] ?? 0;
+        const prev2 = recentVals.length >= 2 ? recentVals[recentVals.length - 2] : 0;
+        const prev3 = recentVals.length >= 3 ? recentVals[recentVals.length - 3] : 0;
+        const recentActive = recentVals.filter((v) => v > 0).length;
+
         if (isFixed) {
             fixedSpent += spent;
 
             const activeFreq = months.length > 0 && stats ? stats.activeMonths / months.length : 1;
             const hasBillDueThisMonth = catBills.some((b) => occurrencesInCalendarMonth(b, year, month).length > 0);
+            const isRecentSteadyFixed = months.length >= 2 && prev1 > 0 && (prev2 > 0 || spent > 0);
             const isMonthlyRecurring = months.length === 0
                 || activeFreq >= 0.5
                 || item.frequency === 'Monthly'
-                || hasBillDueThisMonth;
+                || hasBillDueThisMonth
+                || isRecentSteadyFixed;
 
             // Charge annuelle / trimestrielle hors de son mois d'échéance → 0 $ attendu ce mois-ci.
             const nonMonthlyBillsOnly = catBills.length > 0 && catBills.every((b) => b.cadence === 'yearly' || b.cadence === 'quarterly');
             let isDueThisMonth = isMonthlyRecurring;
             if (nonMonthlyBillsOnly && !hasBillDueThisMonth) {
                 isDueThisMonth = false;
-            } else if ((item.frequency === 'Yearly' || item.frequency === 'Quarterly') && !hasBillDueThisMonth && months.length >= 2 && activeFreq < 0.5) {
+            } else if ((item.frequency === 'Yearly' || item.frequency === 'Quarterly') && !hasBillDueThisMonth && months.length >= 2 && activeFreq < 0.5 && !isRecentSteadyFixed) {
                 isDueThisMonth = false;
             }
 
             if (!isDueThisMonth) continue;
 
-            const billRemaining = billDueInMonthByCategory.get(item.name) ?? 0;
-            const targetRemaining = baseline > 0 && spent >= baseline * 0.85
-                ? 0
-                : Math.max(0, baseline - spent);
-            const remaining = catBills.length > 0
-                ? (spent >= baseline * 0.85 ? 0 : Math.max(billRemaining, targetRemaining))
-                : targetRemaining;
+            let recentPace = baseline;
+            if (months.length >= 2 && stats) {
+                if (months.length >= 4 && recentActive === 3) {
+                    recentPace = (prev3 + prev2 + prev1) / 3;
+                } else if (
+                    months.length >= 3
+                    && prev1 > 0
+                    && prev2 > 0
+                    && prev3 === 0
+                    && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
+                ) {
+                    recentPace = (prev1 + prev2) / 2;
+                } else if (
+                    prev1 > 0
+                    && spent > 0
+                    && prev2 === 0
+                    && prev3 === 0
+                    && Math.abs(spent - prev1) / Math.max(spent, prev1) <= 0.25
+                ) {
+                    recentPace = (prev1 + spent) / 2;
+                }
+            }
+
+            const billsRemaining = billDueInMonthByCategory.get(item.name) ?? 0;
+            const billsExpectedTotal = billExpectedTotalByCategory.get(item.name) ?? 0;
+            const billsPaidTotal = billPaidTotalByCategory.get(item.name) ?? 0;
+            const effectiveBaseline = Math.max(billsExpectedTotal, recentPace || baseline);
+
+            let remaining = 0;
+            if (catBills.length > 0) {
+                const nonBillBaseline = Math.max(0, effectiveBaseline - billsExpectedTotal);
+                const nonBillSpent = Math.max(0, spent - billsPaidTotal);
+                const nonBillRemaining = nonBillBaseline > 0 && nonBillSpent < nonBillBaseline * 0.85
+                    ? Math.max(0, nonBillBaseline - nonBillSpent)
+                    : 0;
+                remaining = billsRemaining + nonBillRemaining;
+            } else {
+                remaining = effectiveBaseline > 0 && spent >= effectiveBaseline * 0.85
+                    ? 0
+                    : Math.max(0, effectiveBaseline - spent);
+            }
 
             fixedRemaining += remaining;
             if (remaining >= 20) {
@@ -717,8 +774,25 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
         } else {
             variableSpent += spent;
             const activeFreq = months.length >= 2 && stats ? stats.activeMonths / months.length : 1;
-            const isSporadic = months.length >= 2 && stats !== undefined && activeFreq < 0.5;
-            const histDaily = baseline / daysInMonth;
+            const isDormant = months.length >= 3 && recentActive === 0;
+            const isSporadic = months.length >= 2 && stats !== undefined && (isDormant || (activeFreq < 0.5 && recentActive < 2));
+
+            let effectiveBaseline = baseline;
+            if (!isSporadic && months.length >= 2 && stats && recentActive >= 2) {
+                const recentAvg = recentVals.length === 3 && prev3 === 0 && prev1 > 0 && prev2 > 0
+                    && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
+                    ? (prev1 + prev2) / 2
+                    : recentVals.reduce((s, v) => s + v, 0) / Math.max(1, recentVals.length);
+                if (baseline > 0 && Math.abs(recentAvg - baseline) / baseline >= 0.25) {
+                    effectiveBaseline = recentAvg;
+                } else if (baseline > 0) {
+                    effectiveBaseline = 0.75 * recentAvg + 0.25 * baseline;
+                } else {
+                    effectiveBaseline = recentAvg;
+                }
+            }
+
+            const histDaily = effectiveBaseline / daysInMonth;
 
             let remaining = 0;
             if (isSporadic) {
@@ -727,7 +801,7 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
             } else {
                 const weight = currentDay < 4 ? 0.15 : Math.min(0.85, progress);
                 const currentDaily = spent / currentDay;
-                const blendedDaily = baseline > 0
+                const blendedDaily = effectiveBaseline > 0
                     ? weight * currentDaily + (1 - weight) * histDaily
                     : currentDaily;
                 remaining = remainingDaysAfterToday * blendedDaily;
@@ -735,12 +809,27 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
             variableRemaining += remaining;
 
             const projectedItem = spent + remaining;
-            if (!isSporadic && baseline >= 30 && projectedItem > baseline * 1.15 && projectedItem - baseline >= 25) {
+            if (!isSporadic && effectiveBaseline >= 30 && projectedItem > effectiveBaseline * 1.15 && projectedItem - effectiveBaseline >= 25) {
                 acceleratingCategories.push({
                     name: item.name,
                     projected: Math.round(projectedItem),
-                    baseline: Math.round(baseline),
-                    deltaPct: Math.round(((projectedItem - baseline) / baseline) * 100),
+                    baseline: Math.round(effectiveBaseline),
+                    deltaPct: Math.round(((projectedItem - effectiveBaseline) / effectiveBaseline) * 100),
+                });
+            }
+        }
+    }
+
+    // Charges fixes détectées (ex. loyer Interac 1 600 $ non catégorisé) sans poste budget rattaché
+    for (let idx = 0; idx < detectedBills.length; idx++) {
+        if (matchedBillIndices.has(idx)) continue;
+        const b = detectedBills[idx];
+        if (occurrencesInCalendarMonth(b, year, month).length > 0 && b.remainingThisMonthAmount > 0) {
+            fixedRemaining += b.remainingThisMonthAmount;
+            if (b.remainingThisMonthAmount >= 20) {
+                upcomingFixedCategories.push({
+                    name: b.payee,
+                    remaining: Math.round(b.remainingThisMonthAmount),
                 });
             }
         }

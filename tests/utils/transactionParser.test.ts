@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { markDuplicates } from '../../utils/transactionParser';
+import { isInternalTransferLabel, markDuplicates } from '../../utils/transactionParser';
 import type { Transaction } from '../../types';
 
 const tx = (overrides: Partial<Transaction>): Transaction => ({
@@ -66,6 +66,21 @@ describe('markDuplicates', () => {
         const round2 = markDuplicates(round1);
         const dupes2 = round2.filter(t => t.isDuplicate);
         expect(dupes2).toHaveLength(1);
+    });
+});
+
+describe('isInternalTransferLabel', () => {
+    it('ne marque pas un loyer ou un virement envoyé à une personne comme transfert interne', () => {
+        expect(isInternalTransferLabel('Virement envoyé à Proprio /Loyer')).toBe(false);
+        expect(isInternalTransferLabel('Virement envoyé à Jean')).toBe(false);
+        expect(isInternalTransferLabel('Etransfer 1600 Loyer')).toBe(false);
+        expect(isInternalTransferLabel('Virement Interac')).toBe(false);
+    });
+
+    it('conserve les vrais transferts internes entre comptes propres ou épargne', () => {
+        expect(isInternalTransferLabel('Virement - AccèsD')).toBe(true);
+        expect(isInternalTransferLabel('Virement envoyé à / Conjoint')).toBe(true);
+        expect(isInternalTransferLabel('Transfert épargne CELI')).toBe(true);
     });
 });
 

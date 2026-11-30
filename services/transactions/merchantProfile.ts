@@ -73,6 +73,40 @@ interface MerchantObservation {
  * alphabétiques. Deux tokens suffisent à distinguer « TIM HORTONS » de « TIM ROBERTS » sans coller
  * ensemble toutes les succursales d'une même enseigne.
  */
+const BANKING_PREFIX_RX = /^(?:PAIEMENT(?:\s+DE)?\s+FACTURE(?:\s+ACCESD)?(?:\s+INTERNET)?|ONLINE\s+BILL\s+PAYMENT|INTERNET\s+BILL\s+PMT|BILL\s+PAYMENT|PAIEMENT\s+PREAUTORISE|ACHAT\s+PREAUTORISE|RETRAIT\s+PREAUTORISE|DEBIT\s+PREAUTORISE|PRE\s*AUTHORIZED\s+DEBIT|PREAUTHORIZED\s+DEBIT|PRE\s*AUTH\s+DEBIT|\bPAD\b|\bDPA\b|\bEFT\b|ENVOI\s+VIREMENT\s+INTERAC|VIREMENT\s+INTERAC\s+A|VIREMENT\s+INTERAC\s+DE|VIREMENT\s+INTERAC|VIREMENT\s+ENVOYE\s+A|VIREMENT\s+RECU\s+DE|INTERAC\s+E\s*TRANSFER\s+TO|INTERAC\s+E\s*TRANSFER\s+FROM|E\s*TRANSFER\s+SENT\s+TO|E\s*TRANSFER\s+TO|E\s*TRANSFER\s+FROM|ETRANSFER\s+TO|ETRANSFER|ACHAT\s+AUTORISE|ACHAT|LOYER\s+BAIL|ASSURANCE)\b\s*/;
+
+const GENERIC_BANKING_CHANNEL_KEYS = new Set([
+    'VIREMENT INTERAC',
+    'VIREMENT ENVOYE',
+    'VIREMENT RECU',
+    'INTERAC',
+    'E TRANSFER',
+    'ETRANSFER',
+    'TRANSFER SENT',
+    'TRANSFER TO',
+    'CHEQUE',
+    'CHQ',
+    'PAIEMENT PREAUTORISE',
+    'RETRAIT PREAUTORISE',
+    'ACHAT PREAUTORISE',
+    'DEBIT PREAUTORISE',
+    'PAIEMENT FACTURE',
+    'BILL PAYMENT',
+    'PRE AUTHORIZED',
+    'PREAUTHORIZED',
+    'PAD',
+    'DPA',
+    'EFT',
+    'RETRAIT',
+    'ENVOI VIREMENT',
+]);
+
+/** Indique si la clé normalisée correspond à un canal bancaire générique sans nom de marchand/destinataire. */
+export function isGenericBankingChannelKey(key: string): boolean {
+    const k = (key ?? '').trim().toUpperCase();
+    return GENERIC_BANKING_CHANNEL_KEYS.has(k);
+}
+
 export function merchantKey(payee: string): string {
     const cleaned = (payee ?? '')
         .normalize('NFD')
@@ -81,9 +115,14 @@ export function merchantKey(payee: string): string {
         .replace(/[^A-Z0-9]+/g, ' ')
         .trim();
     if (!cleaned) return '';
-    const tokens = cleaned.split(' ').filter((t) => /^[A-Z]+$/.test(t) && t.length > 1);
-    if (tokens.length === 0) return cleaned;
-    return tokens.slice(0, 2).join(' ');
+    const stripped = cleaned.replace(BANKING_PREFIX_RX, '').trim();
+    const strippedTokens = stripped.split(' ').filter((t) => /^[A-Z]+$/.test(t) && t.length > 1);
+    if (strippedTokens.length > 0) {
+        return strippedTokens.slice(0, 2).join(' ');
+    }
+    const rawTokens = cleaned.split(' ').filter((t) => /^[A-Z]+$/.test(t) && t.length > 1);
+    if (rawTokens.length === 0) return cleaned;
+    return rawTokens.slice(0, 2).join(' ');
 }
 
 function median(values: number[]): number {

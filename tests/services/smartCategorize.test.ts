@@ -136,4 +136,25 @@ describe('smartCategorizeTransactions — règles perso, historique, retours, In
         expect(extractRulePattern('Paiement facture - AccèsD Internet / HYDRO-QUEBEC')).toBe('HYDRO-QUEBEC');
         expect(extractRulePattern('SQ *CAFE DU COIN')).toBe('CAFE DU COIN');
     });
+
+    it('apprend les Interac sortants manuels par destinataire ou montant ≥ 100 $ sans altérer buildManualHistoryMap', () => {
+        const res = smartCategorizeTransactions({
+            transactions: [
+                makeTx({ id: 30, payee: 'Virement Interac à / JEAN TREMBLAY', amount: -1600, category: 'Logement', status: 'manual' }),
+                makeTx({ id: 31, payee: 'Virement Interac à / JEAN TREMBLAY', amount: -1600, category: 'Non catégorisé' }),
+                makeTx({ id: 32, payee: 'Virement Interac', amount: -1600, category: 'Logement', status: 'manual' }),
+                makeTx({ id: 33, payee: 'Virement Interac', amount: -1600, category: 'Non catégorisé' }),
+                makeTx({ id: 34, payee: 'Virement Interac', amount: -45, category: 'Non catégorisé' }),
+            ],
+            budgetItems: [{ id: 'b2', name: 'Logement', target: 1600, frequency: 'Monthly', type: 'Commun', nature: 'Besoin' }],
+        });
+
+        expect(res.transactions[1].category).toBe('Logement');
+        expect(res.transactions[3].category).toBe('Logement');
+        // Un petit Interac nu de 45 $ n'hérite pas du consensus loyer 1 600 $
+        expect(res.transactions[4].category).toBe('Autre');
+        expect(buildManualHistoryMap([
+            makeTx({ id: 1, payee: 'Virement Interac à / PAUL', amount: -50, category: 'Logement', status: 'manual' }),
+        ]).size).toBe(0);
+    });
 });

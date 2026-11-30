@@ -8,7 +8,8 @@ import { syncBudgetWithTransactionCategories } from '../utils/budgetSync';
 import { isSavingsNature } from '../utils/budget';
 import { isTransferOrVirement } from '../utils/spendRules';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from './import/categoryRules';
-import { extractRulePattern } from './transactions/smartCategorize';
+import { isGenericBankingChannelKey, merchantKey } from './transactions/merchantProfile';
+import { extractRulePattern, smartCategorizeTransactions } from './transactions/smartCategorize';
 
 const EXCLUDED_TRANSFER_NAMES = new Set(['Transfert', 'Virement', 'Virements']);
 
@@ -286,6 +287,223 @@ export function reclassifyDepositsAsIncome(
     let ruleAdded = false;
     let nextRules = [...categorizationRules];
     if (normPattern !== '' && !hasRule) {
+        nextRules = [
+            ...nextRules,
+            {
+                id: `rule_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+                pattern,
+                category: targetCategory,
+                createdAt: new Date().toISOString(),
+            },
+        ];
+        ruleAdded = true;
+    }
+
+    return {
+        transactions: nextTransactions,
+        categorizationRules: nextRules,
+        updatedCount,
+        ruleAdded,
+    };
+}
+
+const STRICT_UNCLASSIFIED_KEYS = new Set(['', 'uncategorized', 'non categorise', 'inconnu', 'unknown']);
+
+function isStrictUnclassifiedExpenseCategory(category: string | undefined | null): boolean {
+    return STRICT_UNCLASSIFIED_KEYS.has(categoryKey(category ?? ''));
+}
+
+function expenseGroupKeyForTransaction(t: Transaction): string {
+    const mKey = merchantKey(t.payee ?? '');
+    if (mKey && isGenericBankingChannelKey(mKey)) {
+        const band = Math.round(Math.abs(t.amount) / 25) * 25;
+        return `${mKey}|${band}`;
+    }
+    return (t.payee || '').trim().toLowerCase();
+}
+
+/**
+ * Reclasse automatiquement les dépenses sortantes encore non catégorisées dès lors que
+ * le moteur déterministe (règles perso, consensus manuel ou règles QC/CA) atteint une
+ * confiance ≥ 75 %. Ne touche ni aux transactions manuelles ni à « Autre » ni aux revenus.
+ */
+export function autoUpgradeUncategorizedExpenses(
+    transactions: readonly Transaction[],
+    categorizationRules: readonly CategorizationRule[],
+    budgetItems: readonly BudgetCategory[],
+): { changed: boolean; transactions: Transaction[]; upgradedCount: number } {
+    const targetIds = new Set<number>();
+    for (const t of transactions) {
+        if (
+            Number.isFinite(t.amount)
+            && t.amount < 0
+            && !t.isDuplicate
+            && !t.isTransfer
+            && !isTransferOrVirement(t)
+            && t.status !== 'manual'
+            && isStrictUnclassifiedExpenseCategory(t.category)
+        ) {
+            targetIds.add(t.id);
+        }
+    }
+
+    if (targetIds.size === 0) {
+        return { changed: false, transactions: transactions as Transaction[], upgradedCount: 0 };
+    }
+
+    const res = smartCategorizeTransactions({
+        transactions,
+        targetIds,
+        categorizationRules,
+        budgetItems,
+    });
+
+    let upgradedCount = 0;
+    const upgradedTxs = transactions.map((orig, idx) => {
+        if (!targetIds.has(orig.id)) return orig;
+        const candidate = res.transactions[idx];
+        if (
+            !candidate
+            || candidate.isTransfer
+            || isUncategorizedCategory(candidate.category)
+            || (candidate.confidence ?? 0) < 75
+        ) {
+            return orig;
+        }
+        upgradedCount += 1;
+        return candidate;
+    });
+
+    return {
+        changed: upgradedCount > 0,
+        transactions: upgradedCount > 0 ? upgradedTxs : (transactions as Transaction[]),
+        upgradedCount,
+    };
+}
+
+export interface UnclassifiedExpenseGroup {
+    groupKey: string;
+    payeeLabel: string;
+    count: number;
+    total: number;
+    latestDate: string;
+    isGenericChannel: boolean;
+}
+
+export interface UnclassifiedExpensesResult {
+    scope: 'period' | 'history';
+    totalAmount: number;
+    totalCount: number;
+    groups: UnclassifiedExpenseGroup[];
+}
+
+function isUnclassifiedExpenseTx(t: Transaction): boolean {
+    return (
+        Number.isFinite(t.amount)
+        && t.amount < 0
+        && !t.isDuplicate
+        && !t.isTransfer
+        && !isTransferOrVirement(t)
+        && isUncategorizedCategory(t.category)
+    );
+}
+
+/**
+ * Repère les dépenses sortantes non classées (ou en « Autre »), en isolant les canaux
+ * génériques par tranche de montant (ex. loyer Interac 1 600 $ séparé des petits Interac).
+ */
+export function findUnclassifiedExpenses(
+    transactions: readonly Transaction[],
+    options: { startStr?: string; endStr?: string; maxGroups?: number } = {},
+): UnclassifiedExpensesResult {
+    const candidates = transactions.filter(isUnclassifiedExpenseTx);
+    if (candidates.length === 0) {
+        return { scope: 'period', totalAmount: 0, totalCount: 0, groups: [] };
+    }
+
+    const hasBounds = Boolean(options.startStr && options.endStr);
+    const inPeriod = hasBounds
+        ? candidates.filter((t) => t.date >= options.startStr! && t.date <= options.endStr!)
+        : candidates;
+    const scope: 'period' | 'history' = hasBounds && inPeriod.length > 0 ? 'period' : 'history';
+    const activeList = scope === 'period' ? inPeriod : candidates;
+
+    const byGroup = new Map<string, UnclassifiedExpenseGroup>();
+    let totalAmount = 0;
+
+    for (const t of activeList) {
+        const abs = Math.abs(t.amount);
+        totalAmount += abs;
+        const gKey = expenseGroupKeyForTransaction(t);
+        const mKey = merchantKey(t.payee ?? '');
+        const existing = byGroup.get(gKey);
+        if (existing) {
+            existing.count += 1;
+            existing.total += abs;
+            if (t.date > existing.latestDate) existing.latestDate = t.date;
+        } else {
+            byGroup.set(gKey, {
+                groupKey: gKey,
+                payeeLabel: (t.payee || '').trim() || 'Dépense non libellée',
+                count: 1,
+                total: abs,
+                latestDate: t.date,
+                isGenericChannel: Boolean(mKey && isGenericBankingChannelKey(mKey)),
+            });
+        }
+    }
+
+    const maxGroups = options.maxGroups ?? 3;
+    const groups = [...byGroup.values()]
+        .sort((a, b) => b.total - a.total)
+        .slice(0, maxGroups);
+
+    return {
+        scope,
+        totalAmount,
+        totalCount: activeList.length,
+        groups,
+    };
+}
+
+/**
+ * Reclasse en 1 clic toutes les dépenses non classées d'un groupe vers une catégorie cible
+ * et crée une règle permanente uniquement si le libellé identifie un marchand/destinataire réel.
+ */
+export function reclassifyExpensesAsCategory(
+    transactions: readonly Transaction[],
+    categorizationRules: readonly CategorizationRule[],
+    groupKey: string,
+    payeeLabel: string,
+    targetCategory: string,
+): {
+    transactions: Transaction[];
+    categorizationRules: CategorizationRule[];
+    updatedCount: number;
+    ruleAdded: boolean;
+} {
+    let updatedCount = 0;
+    const nextTransactions = transactions.map((t) => {
+        if (!isUnclassifiedExpenseTx(t)) return t;
+        if (expenseGroupKeyForTransaction(t) !== groupKey) return t;
+        updatedCount += 1;
+        return {
+            ...t,
+            category: targetCategory,
+            status: 'manual' as const,
+            isVerified: true,
+        };
+    });
+
+    const mKey = merchantKey(payeeLabel);
+    const isGeneric = Boolean(mKey && isGenericBankingChannelKey(mKey));
+    const pattern = extractRulePattern(payeeLabel) || payeeLabel.trim();
+    const normPattern = categoryKey(pattern);
+    const hasRule = normPattern !== '' && categorizationRules.some((r) => categoryKey(r.pattern) === normPattern);
+
+    let ruleAdded = false;
+    let nextRules = [...categorizationRules];
+    if (!isGeneric && normPattern !== '' && !hasRule) {
         nextRules = [
             ...nextRules,
             {

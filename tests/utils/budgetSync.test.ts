@@ -3,7 +3,7 @@
 // (verbatim Marc 2026-07-15). Sync idempotente + historique mensuel par catégorie.
 
 import { describe, it, expect } from 'vitest';
-import { syncBudgetWithTransactionCategories, buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, classifyIncomeTransaction, computeAvgByItem, fullHistoryMonths, lastMonths } from '../../utils/budgetSync';
+import { syncBudgetWithTransactionCategories, buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, classifyIncomeTransaction, computeAvgByItem, computeCurrentMonthlyPaceByCategory, fullHistoryMonths, historicalMonthlyAverage, lastMonths } from '../../utils/budgetSync';
 import type { BudgetCategory, Transaction } from '../../types';
 
 const REF = new Date(2026, 6, 15); // 15 juillet 2026 (mois 6 = juillet)
@@ -395,5 +395,35 @@ describe('[BUDGET-INCOME-REAL] computeIncomeBreakdown (salaire, remboursements e
         expect(classifyIncomeTransaction(tx({ category: 'Uncategorized', payee: 'X', amount: 500 }))).toBe('other');
         expect(classifyIncomeTransaction(tx({ category: 'Salaire', amount: 2000, isTransfer: true }))).toBeNull();
         expect(classifyIncomeTransaction(tx({ category: 'Remboursement', amount: 200, isDuplicate: true }))).toBeNull();
+    });
+});
+
+describe('rythme mensuel actuel (« en ce moment »)', () => {
+    it('reflète un loyer récent de 1 600 $/mois sur 12 mois d’historique sans dilution à 291 $, tout en préservant les dépenses ponctuelles', () => {
+        const refNov = new Date(2026, 10, 15, 12, 0);
+        const txs: Transaction[] = [
+            tx({ category: 'Épicerie', amount: -400, date: '2025-12-10' }),
+            tx({ category: 'Épicerie', amount: -400, date: '2026-01-10' }),
+            tx({ category: 'Épicerie', amount: -400, date: '2026-08-10' }),
+            tx({ category: 'Épicerie', amount: -700, date: '2026-09-10' }),
+            tx({ category: 'Épicerie', amount: -740, date: '2026-10-10' }),
+            // Loyer démarré en septembre 2026 à 1 600 $/mois
+            tx({ category: 'Logement', amount: -1600, date: '2026-09-01' }),
+            tx({ category: 'Logement', amount: -1600, date: '2026-10-01' }),
+            // Voyage ponctuel unique en janvier
+            tx({ category: 'Voyages', amount: -2200, date: '2026-01-20' }),
+        ];
+
+        // Logement : Régime B (2 derniers mois pleins actifs à 1 600 $) → 1 600 $ au lieu de 3200/11 = 291 $
+        expect(historicalMonthlyAverage(txs, 'Logement', refNov)).toBe(1600);
+        // Épicerie : hausse récente 400 + 700 + 740 → moyenne récente = 613 $
+        expect(historicalMonthlyAverage(txs, 'Épicerie', refNov)).toBe(613);
+        // Voyages : 1 seul mois actif → annualisé sur les 11 mois pleins = 200 $
+        expect(historicalMonthlyAverage(txs, 'Voyages', refNov)).toBe(200);
+
+        const pace = computeCurrentMonthlyPaceByCategory(txs, ['Logement', 'Épicerie', 'Voyages'], refNov);
+        expect(pace.Logement).toBe(1600);
+        expect(pace.Épicerie).toBe(613);
+        expect(pace.Voyages).toBe(200);
     });
 });

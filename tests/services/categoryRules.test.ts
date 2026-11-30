@@ -227,4 +227,15 @@ describe('extensions QC/CA, marchands mixtes et indices Fintable', () => {
         expect(isUncategorizedCategory('Uncategorized')).toBe(true);
         expect(isUncategorizedCategory('Épicerie')).toBe(false);
     });
+
+    it('classe les nouvelles enseignes QC/CA logement, auto, télécom, épicerie et santé', () => {
+        expect(ruleCategorize('GESTION IMMOBILIERE ABC')).toBe('Logement');
+        expect(ruleCategorize('FRAIS DE CONDO TOUR 2')).toBe('Logement');
+        expect(ruleCategorize('TOYOTA CREDIT CANADA')).toBe('Transport');
+        expect(ruleCategorize('METRO PLUS SAINT-DENIS')).toBe('Épicerie');
+        expect(ruleCategorize('ALLO MON COCO LAVAL')).toBe('Restaurants');
+        expect(ruleCategorize('APPLE MUSIC')).toBe('Abonnements');
+        expect(ruleCategorize('LA CAPITALE ASSURANCES')).toBe('Assurances');
+        expect(ruleCategorize('DENTISTE DR TREMBLAY')).toBe('Santé');
+    });
 });

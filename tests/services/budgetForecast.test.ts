@@ -297,4 +297,46 @@ describe('budgetForecast — suivi des salaires et projections fin de mois', () 
         expect(forecast.fixedRemaining).toBe(0); // Assurance annuelle hors mois d'échéance = 0 $
         expect(forecast.variableRemaining).toBeLessThan(20); // Voyages sporadique fortement amorti
     });
+
+    it('voit un loyer actuel de 1 600 $ même si Hydro est déjà payé dans Logement, et inclut une charge récurrente non rattachée', () => {
+        const refDate = new Date(2026, 10, 15, 12, 0); // 15 nov 2026
+        const txs: Transaction[] = [
+            // Historique ancien (ancre 10 mois)
+            tx(1, '2026-02-10', 'EPICERIE A', -400, 'Épicerie'),
+            tx(2, '2026-08-10', 'EPICERIE A', -400, 'Épicerie'),
+            tx(3, '2026-09-10', 'EPICERIE A', -700, 'Épicerie'),
+            tx(4, '2026-10-10', 'EPICERIE A', -700, 'Épicerie'),
+            tx(5, '2026-11-05', 'EPICERIE A', -350, 'Épicerie'),
+            // Hydro déjà payé le 10 nov dans Logement (moyenne Logement historique ~120 $)
+            tx(6, '2026-09-10', 'HYDRO-QUEBEC', -120, 'Logement'),
+            tx(7, '2026-10-10', 'HYDRO-QUEBEC', -120, 'Logement'),
+            tx(8, '2026-11-10', 'HYDRO-QUEBEC', -120, 'Logement'),
+            // Loyer récent 1 600 $ le 25 (pas encore passé en nov)
+            tx(9, '2026-09-25', 'PROPRIO LOYER', -1600, 'Logement'),
+            tx(10, '2026-10-25', 'PROPRIO LOYER', -1600, 'Logement'),
+            // Abonnement/charge récurrente sans poste budget rattaché (ex. Virement Interac non catégorisé 300 $)
+            tx(11, '2026-09-20', 'Virement Interac', -300, 'Non catégorisé'),
+            tx(12, '2026-10-20', 'Virement Interac', -300, 'Non catégorisé'),
+        ];
+
+        const forecast = computeMonthlyBudgetForecast({
+            transactions: txs,
+            budgetItems: [
+                item('Logement', 1720, 'Besoin'),
+                item('Épicerie', 700, 'Besoin'),
+            ],
+            avg12ByItem: { Logement: 395, Épicerie: 245 }, // moyenne 12 mois diluée
+            actualsMap: { Logement: 120, Épicerie: 350 },
+            totalSpentCurrentMonth: 470,
+            currentIncomeBreakdown: { salary: 4000, refunds: 0, other: 0, total: 4000 },
+            pastAverages: { incomeAvg: 5000, salaryAvg: 5000, refundAvg: 0, otherAvg: 0, expenseAvgHorsComparaison: 1500, fullMonths: 9 },
+            refDate,
+        });
+
+        // Loyer 1 600 $ (dans Logement) + charge récurrente orpheline 300 $ = 1 900 $
+        expect(forecast.fixedRemaining).toBe(1900);
+        // Épicerie suit le rythme actuel ~700 $/m (350 déjà dépensé → ~350 restant), sans fausse alerte +185 % vs 245 $
+        expect(forecast.variableRemaining).toBeGreaterThan(250);
+        expect(forecast.acceleratingCategories.find((c) => c.name === 'Épicerie')).toBeUndefined();
+    });
 });

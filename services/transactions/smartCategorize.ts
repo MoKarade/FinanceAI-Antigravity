@@ -19,7 +19,7 @@ import {
 import { resolveToBudgetCategory } from './budgetCategoryResolver';
 import { contextualCategorize } from './contextualCategorize';
 import { isInteracPayee } from './detectTransfers';
-import { buildMerchantProfiles, merchantKey, profileForPayee } from './merchantProfile';
+import { buildMerchantProfiles, isGenericBankingChannelKey, merchantKey, profileForPayee } from './merchantProfile';
 
 /** Seuil sous lequel une transaction classée reste marquée « À vérifier ». */
 const REVIEW_CONFIDENCE_THRESHOLD = 75;
@@ -143,6 +143,49 @@ export function buildManualHistoryMap(transactions: readonly Transaction[]): Map
     return consensus;
 }
 
+/**
+ * Apprend des virements Interac sortants déjà corrigés manuellement par l'utilisateur :
+ * - Par nom de destinataire s'il est présent dans le libellé ;
+ * - Par tranche de montant (±25 $ sur montants ≥ 100 $) pour un « Virement Interac » nu (ex. loyer).
+ */
+function buildInteracManualConsensus(transactions: readonly Transaction[]): Map<string, string> {
+    const grouped = new Map<string, Set<string>>();
+
+    for (const t of transactions) {
+        if (t.status !== 'manual' || t.isDuplicate || t.isTransfer || t.amount >= 0) continue;
+        if (isUncategorizedCategory(t.category)) continue;
+        if (!t.payee || !isInteracPayee(t.payee)) continue;
+
+        const mKey = merchantKey(t.payee);
+        if (!mKey) continue;
+
+        let key: string | null = null;
+        if (!isGenericBankingChannelKey(mKey)) {
+            key = `${mKey}|debit`;
+        } else if (Math.abs(t.amount) >= 100) {
+            const band = Math.round(Math.abs(t.amount) / 25) * 25;
+            key = `${mKey}|band:${band}`;
+        }
+        if (!key) continue;
+
+        let cats = grouped.get(key);
+        if (!cats) {
+            cats = new Set<string>();
+            grouped.set(key, cats);
+        }
+        cats.add(t.category);
+    }
+
+    const consensus = new Map<string, string>();
+    for (const [key, cats] of grouped) {
+        if (cats.size === 1) {
+            const [cat] = cats;
+            consensus.set(key, cat);
+        }
+    }
+    return consensus;
+}
+
 function isExpenseCategory(category: string): boolean {
     return !NON_EXPENSE_CATEGORIES.has(categoryKey(category));
 }
@@ -193,6 +236,7 @@ export function smartCategorizeTransactions(params: SmartCategorizeParams): Smar
             .map((t) => ({ payee: t.payee, amount: t.amount, date: t.date })),
     );
     const manualMap = buildManualHistoryMap(transactions);
+    const interacConsensus = buildInteracManualConsensus(transactions);
 
     const stats: SmartCategorizeStats = {
         totalConsidered: 0,
@@ -277,6 +321,18 @@ export function smartCategorizeTransactions(params: SmartCategorizeParams): Smar
             if (historyCat) {
                 stats.byHistory++;
                 return finish(historyCat, 92, { isTransfer: historyCat === 'Transfert' });
+            }
+        }
+
+        // 3b. Consensus manuel sur virements Interac sortants (destinataire ou tranche de montant >= 100 $)
+        if (mKey && isInteracPayee(t.payee) && t.amount < 0) {
+            const interacKey = !isGenericBankingChannelKey(mKey)
+                ? `${mKey}|debit`
+                : (Math.abs(t.amount) >= 100 ? `${mKey}|band:${Math.round(Math.abs(t.amount) / 25) * 25}` : null);
+            const interacCat = interacKey ? interacConsensus.get(interacKey) : undefined;
+            if (interacCat) {
+                stats.byHistory++;
+                return finish(interacCat, 90, { isTransfer: interacCat === 'Transfert' });
             }
         }
 

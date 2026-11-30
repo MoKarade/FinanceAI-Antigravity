@@ -132,14 +132,64 @@ export const fullHistoryMonths = (transactions: Transaction[], ref: Date = new D
     return out;
 };
 
+function estimateCurrentMonthlyPace(
+    byMonth: ReadonlyMap<string, number>,
+    months: readonly string[],
+    currentMonth: string,
+): number {
+    const curVal = Math.max(0, byMonth.get(currentMonth) ?? 0);
+    if (months.length === 0) return Math.round(curVal);
+
+    let allTimeTotal = 0;
+    for (const m of months) {
+        allTimeTotal += byMonth.get(m) ?? 0;
+    }
+    const allTimeAvg = Math.max(0, allTimeTotal / months.length);
+
+    if (months.length >= 2) {
+        const recent3 = months.slice(-3);
+        const recentVals = recent3.map((m) => Math.max(0, byMonth.get(m) ?? 0));
+        const prev1 = recentVals[recentVals.length - 1] ?? 0;
+        const prev2 = recentVals.length >= 2 ? recentVals[recentVals.length - 2] : 0;
+        const prev3 = recentVals.length >= 3 ? recentVals[recentVals.length - 3] : 0;
+        const recentActive = recentVals.filter((v) => v > 0).length;
+
+        // Régime A : actif les 3 derniers mois pleins → rythme actuel sur ces 3 mois
+        if (months.length >= 4 && recentActive === 3) {
+            return Math.max(0, Math.round((prev3 + prev2 + prev1) / 3));
+        }
+        // Régime B : nouvelle dépense régulière démarrée sur les 2 derniers mois pleins (±25 %)
+        if (
+            months.length >= 3
+            && prev1 > 0
+            && prev2 > 0
+            && prev3 === 0
+            && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
+        ) {
+            return Math.max(0, Math.round((prev1 + prev2) / 2));
+        }
+        // Régime C : démarrée le mois dernier et confirmée ce mois-ci (±25 %)
+        if (
+            prev1 > 0
+            && curVal > 0
+            && prev2 === 0
+            && prev3 === 0
+            && Math.abs(curVal - prev1) / Math.max(curVal, prev1) <= 0.25
+        ) {
+            return Math.max(0, Math.round((prev1 + curVal) / 2));
+        }
+        // Régime D : toute nouvelle dépense apparue uniquement ce mois-ci
+        if (allTimeTotal <= 0 && curVal > 0) {
+            return Math.round(curVal);
+        }
+    }
+
+    return Math.max(0, Math.round(allTimeAvg));
+}
+
 /**
- * Cible mensuelle AUTO = MOYENNE sur TOUT le passé (mois pleins, zéros inclus — demande Marc :
- * « pour le mois en cours le budget devrait être la moyenne de tout le passé »). Un run-rate
- * honnête. ⚠️ PAS la médiane des mois ACTIFS (finding financial-integrity F1 2026-07-15) :
- * un poste ponctuel (Voyages 2 400 $ un seul mois) donnerait 2 400 $/mois « Monthly » =
- * 28 800 $/an projetés — la moyenne-fenêtre annualise correctement. `budgetItems` alimente la
- * PROJECTION (baseMonthlyExpenses), le taux d'épargne et le coussin.
- * Repli : aucun mois plein (historique = mois courant seul) → total du mois courant.
+ * Rythme mensuel ACTUEL (« en ce moment ») par poste sur tout l'historique : privilégie les
+ * 3 derniers mois actifs ou un nouveau poste régulier récent, sans gonfler les dépenses ponctuelles.
  */
 export const historicalMonthlyAverage = (
     transactions: Transaction[],
@@ -149,21 +199,56 @@ export const historicalMonthlyAverage = (
 ): number => {
     const months = fullHistoryMonths(transactions, ref);
     const inWindow = new Set(months);
-    const currentOnly = months.length === 0;
     const current = `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, '0')}`;
-    let total = 0;
+    const byMonth = new Map<string, number>();
     for (const t of transactions) {
         if (!isSpend(t, false)) continue;
         if (t.category !== category) continue;
         const m = t.date?.slice(0, 7) ?? '';
-        // Repli « mois courant seul » : STRICTEMENT le mois courant — jamais une transaction
-        // datée dans le futur (import erroné/planifié — finding panel).
-        if (currentOnly ? m === current : inWindow.has(m)) total += spendAmountOf(t);
+        if (!m) continue;
+        if (m === current || inWindow.has(m)) {
+            byMonth.set(m, (byMonth.get(m) ?? 0) + spendAmountOf(t));
+        }
     }
-    // Un poste dont les crédits DÉPASSENT les sorties sur la fenêtre ne devient pas une « dépense
-    // négative » (une cible de budget négative n'a pas de sens et polluerait la projection) : plancher 0.
-    return Math.max(0, Math.round(total / Math.max(1, months.length)));
+    return estimateCurrentMonthlyPace(byMonth, months, current);
 };
+
+/**
+ * Calcule le rythme mensuel actuel pour chaque nom de poste de budget (rapprochement fuzzy
+ * partagé avec le réel et le grand livre).
+ */
+export function computeCurrentMonthlyPaceByCategory(
+    transactions: readonly Transaction[],
+    categoryNames: readonly string[],
+    ref: Date = new Date(),
+): Record<string, number> {
+    const out: Record<string, number> = {};
+    if (categoryNames.length === 0) return out;
+    const months = fullHistoryMonths(transactions as Transaction[], ref);
+    const inWindow = new Set(months);
+    const current = `${ref.getFullYear()}-${String(ref.getMonth() + 1).padStart(2, '0')}`;
+
+    const resolved = new Map<string, string | undefined>();
+    const byCat = new Map<string, Map<string, number>>();
+    for (const name of categoryNames) byCat.set(name, new Map());
+
+    for (const t of transactions) {
+        if (!isSpend(t, false)) continue;
+        const m = t.date?.slice(0, 7) ?? '';
+        if (m !== current && !inWindow.has(m)) continue;
+        const rawCat = t.category ?? '';
+        if (!resolved.has(rawCat)) resolved.set(rawCat, matchCategoryToName(rawCat, categoryNames));
+        const targetName = resolved.get(rawCat);
+        if (!targetName) continue;
+        const perMonth = byCat.get(targetName)!;
+        perMonth.set(m, (perMonth.get(m) ?? 0) + spendAmountOf(t));
+    }
+
+    for (const name of categoryNames) {
+        out[name] = estimateCurrentMonthlyPace(byCat.get(name)!, months, current);
+    }
+    return out;
+}
 
 /**
  * Moyennes mensuelles GLOBALES sur tout le passé (mois pleins) : dépenses + revenu VENTILÉ (salaire /

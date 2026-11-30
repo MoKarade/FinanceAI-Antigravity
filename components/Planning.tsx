@@ -18,6 +18,7 @@ import {
     computeRecurringBillMonthSummary,
     detectRecurringBills,
     occurrencesInCalendarMonth,
+    recurringBillKey,
     type DetectedRecurringBill,
     type RecurringCadence,
 } from '../services/recurringBills';
@@ -119,7 +120,9 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
     const detectedByKey = useMemo(() => {
         const map = new Map<string, DetectedRecurringBill>();
         for (const b of detectedBills) {
-            map.set(subscriptionKey(b), b);
+            map.set(recurringBillKey(b), b);
+            const subK = subscriptionKey(b);
+            if (!map.has(subK)) map.set(subK, b);
         }
         return map;
     }, [detectedBills]);
@@ -152,7 +155,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
     const activeSubs = useMemo(() => {
         const merged = mergeSubscriptions(pinnedSubs, aiSubs || detectedBills, dismissedSubs);
         return merged.map((sub) => {
-            const enriched = detectedByKey.get(subscriptionKey(sub));
+            const enriched = detectedByKey.get(recurringBillKey(sub)) ?? detectedByKey.get(subscriptionKey(sub));
             if ('cadence' in sub && (sub as DetectedRecurringBill).cadence) {
                 return sub as DetectedRecurringBill;
             }
@@ -406,7 +409,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                                 const cadenceTxt = cadenceLabelFor(sub);
                                 return (
                                     <div
-                                        key={subscriptionKey(sub) || idx}
+                                        key={recurringBillKey(sub) || idx}
                                         className="gf-row group flex flex-wrap sm:flex-nowrap justify-between items-center gap-2.5 p-3 bg-surface-douce rounded-xl border border-bordure hover:border-bordure-champ transition-colors"
                                     >
                                         <div className="flex items-center gap-3 min-w-0 flex-1">

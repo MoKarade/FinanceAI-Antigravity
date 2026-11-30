@@ -3,6 +3,7 @@ import {
     computeRecurringBillMonthSummary,
     detectRecurringBills,
     occurrencesInCalendarMonth,
+    recurringBillKey,
 } from '../../services/recurringBills';
 import type { Transaction } from '../../types';
 
@@ -123,5 +124,47 @@ describe('recurringBills — détection précise des charges fixes et abonnement
         expect(summary.remainingThisMonthTotal).toBe(120);
         expect(summary.fixedMonthlyTotal).toBe(120);
         expect(summary.subscriptionsMonthlyTotal).toBe(75);
+    });
+
+    it('détecte un loyer de 1 600 $ sur Virement Interac nu sans collision avec les petits Interac ni avec un Chèque ou Préautorisé', () => {
+        const refDate = new Date(2026, 10, 15, 12, 0); // 15 nov 2026
+        const txs: Transaction[] = [
+            // Loyer 1 600 $ via Virement Interac nu le 25 (pas encore payé en nov)
+            tx(1, '2026-09-25', 'Virement Interac', -1600, 'Autre'),
+            tx(2, '2026-10-25', 'Virement Interac', -1600, 'Non catégorisé'),
+            // Petits Interac ponctuels + un le 5 nov
+            tx(3, '2026-10-03', 'Virement Interac', -45, 'Autre'),
+            tx(4, '2026-11-05', 'Virement Interac', -35, 'Autre'),
+            // Facture préautorisée Gestion Immobilière payée le 1er
+            tx(5, '2026-10-01', 'Paiement préautorisé / Gestion Immobilière', -850, 'Logement'),
+            tx(6, '2026-11-01', 'Paiement préautorisé / Gestion Immobilière', -850, 'Logement'),
+            // Chèque récurrent (ex. stationnement)
+            tx(7, '2026-09-18', 'Chèque #101', -150, 'Transport'),
+            tx(8, '2026-10-18', 'Chèque #102', -150, 'Transport'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        const rent = bills.find((b) => Math.round(b.averageAmount) === 1600);
+        expect(rent).toBeDefined();
+        expect(rent?.kind).toBe('fixe');
+        expect(rent?.cadence).toBe('monthly');
+        expect(rent?.paidThisMonth).toBe(false);
+        expect(rent?.remainingThisMonthAmount).toBe(1600);
+
+        const ppa = bills.find((b) => b.payee.includes('Gestion Immobilière'));
+        expect(ppa).toBeDefined();
+        expect(ppa?.kind).toBe('fixe');
+        expect(ppa?.paidThisMonth).toBe(true);
+
+        const cheque = bills.find((b) => Math.round(b.averageAmount) === 150);
+        expect(cheque).toBeDefined();
+        expect(cheque?.cadence).toBe('monthly');
+
+        expect(recurringBillKey(rent!)).not.toBe(recurringBillKey({ payee: 'Virement Interac', averageAmount: 35 }));
+
+        const summary = computeRecurringBillMonthSummary(bills, txs, refDate);
+        // L'Interac de 35 $ ne marque PAS le loyer de 1 600 $ comme payé
+        expect(summary.paidThisMonthTotal).toBe(850);
+        expect(summary.remainingThisMonthTotal).toBe(1750); // 1600 + 150
     });
 });
