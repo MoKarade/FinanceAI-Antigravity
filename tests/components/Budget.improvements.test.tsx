@@ -172,4 +172,62 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
         expect(tile.querySelector('[data-kpi-objectif]')).toBeNull();
         expect(tile.textContent).toContain('Aucune entrée dans les transactions · Profil');
     });
+
+    describe('Prévision fin de mois et suivi des salaires dans Budget', () => {
+        afterEach(() => {
+            vi.useRealTimers();
+            useFinanceStore.setState({ isPrivacyMode: false });
+        });
+
+        it('affiche la carte Prévision fin de mois avec suivi des paies (1/2) et masque tout en mode discret', () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date(2026, 10, 15, 12, 0));
+
+            const txs: Transaction[] = [
+                { id: 1, date: '2026-10-02', payee: 'EMPLOYEUR PAIE', amount: 2600, category: 'Salaire' },
+                { id: 2, date: '2026-10-16', payee: 'EMPLOYEUR PAIE', amount: 2600, category: 'Salaire' },
+                { id: 3, date: '2026-10-30', payee: 'EMPLOYEUR PAIE', amount: 2600, category: 'Salaire' },
+                { id: 4, date: '2026-11-13', payee: 'EMPLOYEUR PAIE', amount: 2600, category: 'Salaire' },
+                { id: 5, date: '2026-11-02', payee: 'PROPRIO LOYER', amount: -1500, category: 'Logement' },
+            ] as unknown as Transaction[];
+
+            const items: BudgetCategory[] = [
+                { id: 'log1', name: 'Logement', target: 1500, frequency: 'Monthly', type: 'Commun', nature: 'Besoin' },
+            ];
+
+            const { container, rerender } = render(
+                <Budget
+                    transactions={txs}
+                    config={coupleConfig}
+                    budgetItems={items}
+                    setBudgetItems={() => {}}
+                    apiKey=""
+                />,
+            );
+
+            const forecastRegion = screen.getByRole('region', { name: 'Prévision fin de mois' });
+            expect(forecastRegion.textContent).toContain('Paies : 1 / 2');
+            expect(forecastRegion.textContent?.replace(/\u00a0/g, ' ')).toContain('5 200');
+            // Le loyer (1 500 $) payé le 2 n'est pas extrapolé à 3 000 $ ou 22 500 $
+            const projTile = container.querySelector('[data-kpi="Fin de mois (projection)"]') as HTMLElement;
+            expect((projTile.querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('1500');
+
+            // Masquage mode discret
+            useFinanceStore.setState({ isPrivacyMode: true });
+            rerender(
+                <Budget
+                    transactions={txs}
+                    config={coupleConfig}
+                    budgetItems={items}
+                    setBudgetItems={() => {}}
+                    apiKey=""
+                />,
+            );
+            expect(screen.getByRole('region', { name: 'Prévision fin de mois' }).textContent?.replace(/\u00a0/g, ' ')).not.toContain('5 200');
+
+            // Naviguer au mois précédent masque la carte de prévision du mois en cours
+            fireEvent.click(screen.getByRole('button', { name: 'Période précédente' }));
+            expect(screen.queryByRole('region', { name: 'Prévision fin de mois' })).toBeNull();
+        });
+    });
 });

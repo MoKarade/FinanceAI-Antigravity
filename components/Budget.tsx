@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Transaction, BudgetConfig, BudgetCategory, Tab as TabEnum } from '../types';
+import { Transaction, BudgetConfig, BudgetCategory, RecurringItem, Tab as TabEnum } from '../types';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { ProjectionRequired } from './ui/ProjectionRequired';
 import { PrivateAmount } from './ui/PrivateAmount';
@@ -17,6 +17,8 @@ import { formatCAD, formatSigned, formatNumber } from '../utils/format';
 import { computeBudgetParity, matchTransactionToCategory, computeActualByOwner, isSavingsNature, type OrphanCategory } from '../utils/budget';
 import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, historicalMonthlyAverage } from '../utils/budgetSync';
 import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome } from '../services/budgetAutoSync';
+import { computeMonthlyBudgetForecast } from '../services/budgetForecast';
+import { BudgetForecastCard } from './budget/BudgetForecastCard';
 import { maybeRunDailyFintableSync } from '../services/fintable/autoSync';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
 import { isTransferOrVirement, isCategoryHorsComparaison } from '../utils/spendRules';
@@ -44,6 +46,7 @@ interface BudgetProps {
 // chaque remount (changement d'onglet/sous-onglet → <Budget> démonte) → un poste créé à la
 // main était retiré en quelques clics de navigation (finding panel silent-failure 2026-07-15).
 let _budgetFullSyncDoneThisLoad = false;
+const EMPTY_SUBS: RecurringItem[] = [];
 
 // [BUDGET-INCOME-WINDOW-UTC-OFFBYONE] Date locale → chaîne `YYYY-MM-DD` SANS passer par
 // `.toISOString()` : cette dernière convertit en UTC d'abord, donc une fin de journée locale
@@ -438,12 +441,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // [BUDGET-INCOME-REAL] Revenu de référence = MOYENNE RÉELLE (paie + divers) des mois pleins passés,
     // PAS le salaire d'onboarding. Sert au badge Excédentaire/Déficitaire (cohérent avec les tuiles réel).
     const avgRealIncomeDisplay = pastAverages.incomeAvg * getMultiplier();
-    // [BUDGET-MONTH-NAV] La projection « fin de mois » n'a de sens que pour le mois EN COURS (partiel).
-    // Sur un mois PASSÉ (periodOffset < 0, déjà clos), diviser par l'avancement du mois d'AUJOURD'HUI
-    // donnait un chiffre fantaisiste (finding audit, même classe que le bug periodOffset des dépenses).
-    const projectedTotalDisplay = timeView === 'MONTH' && periodOffset === 0
-        ? (totalSpentDisplay / (currentDay / daysInMonth))
-        : totalSpentDisplay;
 
     // Phase D'.3 — vraie décomposition fiscale (intègre fed + QC + RRQ + AE + RQAP)
     // au lieu de la simple soustraction Brut − Net.
@@ -510,6 +507,28 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     }, [transactions, timeView, customStart, customEnd, periodOffset]);
     const totalActualIncomeDisplay = incomeBreakdown.total;
     const declaredNetDisplay = usersIncome.reduce((s, u) => s + (u.netSalary || 0), 0) * getMultiplier();
+    const subscriptions = useFinanceStore(s => s.subscriptions) ?? EMPTY_SUBS;
+
+    const monthlyForecast = useMemo(
+        () => computeMonthlyBudgetForecast({
+            transactions,
+            budgetItems,
+            avg12ByItem,
+            actualsMap,
+            totalSpentCurrentMonth: totalSpentDisplay,
+            currentIncomeBreakdown: incomeBreakdown,
+            pastAverages,
+            subscriptions,
+            refDate: now,
+        }),
+        [transactions, budgetItems, avg12ByItem, actualsMap, totalSpentDisplay, incomeBreakdown, pastAverages, subscriptions, now],
+    );
+
+    const isCurrentMonth = timeView === 'MONTH' && periodOffset === 0;
+    const projectedTotalDisplay = isCurrentMonth ? monthlyForecast.projectedExpenses : totalSpentDisplay;
+    const salaryTrack = isCurrentMonth && monthlyForecast.salaryTracking.expectedCount !== null
+        ? monthlyForecast.salaryTracking
+        : null;
 
     const unclassifiedDeposits = useMemo(() => {
         const { startStr, endStr } = getDateRangeStrings();
@@ -520,20 +539,39 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
     const incomeNote = useMemo(() => {
         if (totalActualIncomeDisplay > 0) {
-            if (incomeBreakdown.refunds === 0 && incomeBreakdown.other === 0) return undefined;
+            const hasSplit = incomeBreakdown.refunds > 0 || incomeBreakdown.other > 0;
+            if (!salaryTrack && !hasSplit) return undefined;
             const parts: React.ReactNode[] = [];
-            if (incomeBreakdown.salary > 0) {
-                parts.push(<React.Fragment key="sal">Salaire <PrivateAmount>{formatCAD(incomeBreakdown.salary)}</PrivateAmount></React.Fragment>);
+            if (salaryTrack) {
+                parts.push(
+                    <React.Fragment key="paies">
+                        {/* NOMBRE-NON-MONETAIRE : nombre de paies reçues sur paies prévues */}
+                        Paies {salaryTrack.receivedCount}/{salaryTrack.expectedCount}
+                    </React.Fragment>,
+                );
             }
-            if (incomeBreakdown.refunds > 0) {
-                parts.push(<React.Fragment key="remb">Remb. <PrivateAmount>{formatCAD(incomeBreakdown.refunds)}</PrivateAmount></React.Fragment>);
-            }
-            if (incomeBreakdown.other > 0) {
-                parts.push(<React.Fragment key="aut">Autres <PrivateAmount>{formatCAD(incomeBreakdown.other)}</PrivateAmount></React.Fragment>);
+            if (hasSplit) {
+                if (incomeBreakdown.salary > 0) {
+                    parts.push(<React.Fragment key="sal">Salaire <PrivateAmount>{formatCAD(incomeBreakdown.salary)}</PrivateAmount></React.Fragment>);
+                }
+                if (incomeBreakdown.refunds > 0) {
+                    parts.push(<React.Fragment key="remb">Remb. <PrivateAmount>{formatCAD(incomeBreakdown.refunds)}</PrivateAmount></React.Fragment>);
+                }
+                if (incomeBreakdown.other > 0) {
+                    parts.push(<React.Fragment key="aut">Autres <PrivateAmount>{formatCAD(incomeBreakdown.other)}</PrivateAmount></React.Fragment>);
+                }
             }
             return parts.length > 0
                 ? <>{parts.map((part, idx) => <React.Fragment key={idx}>{idx > 0 ? ' · ' : ''}{part}</React.Fragment>)}</>
                 : undefined;
+        }
+        if (salaryTrack) {
+            return (
+                <>
+                    {/* NOMBRE-NON-MONETAIRE : nombre de paies reçues sur paies prévues */}
+                    Paies {salaryTrack.receivedCount}/{salaryTrack.expectedCount} · à venir : <PrivateAmount>{formatCAD(salaryTrack.expectedRemainingSalary)}</PrivateAmount>
+                </>
+            );
         }
         if (pastAverages.incomeAvg > 0) {
             return <>Aucune entrée reçue sur cette période</>;
@@ -547,6 +585,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         incomeBreakdown.salary,
         incomeBreakdown.refunds,
         incomeBreakdown.other,
+        salaryTrack,
         pastAverages.incomeAvg,
         declaredNetDisplay,
     ]);
@@ -1075,13 +1114,19 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                 {/* Vue MOIS + mois EN COURS seulement : hors MONTH ou sur un mois passé,
                     projectedTotalDisplay === totalSpentDisplay → la tuile dupliquerait « Dépenses »
                     (finding panel) et une « projection » sur un mois clos n'a aucun sens. */}
-                {timeView === 'MONTH' && periodOffset === 0 && (
+                {isCurrentMonth && (
                     <DualKPIStat
                         label="Fin de mois (projection)"
+                        shortLabel="Fin de mois"
                         prevu={prevuDepensesDisplay}
                         reel={projectedTotalDisplay}
                         objectif={totalSpendObjectifDisplay}
-                        titrePrevu="Dépenses au rythme actuel du mois (hors impôts)"
+                        titrePrevu="Projection réaliste : charges fixes restantes + rythme des dépenses variables"
+                        note={
+                            monthlyForecast.fixedRemaining >= 20
+                                ? <>Fixes rest. <PrivateAmount>{formatCAD(monthlyForecast.fixedRemaining)}</PrivateAmount></>
+                                : undefined
+                        }
                         invertGoodBad
                     />
                 )}
@@ -1096,6 +1141,10 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                     barre="neutre"
                 />
             </div>
+
+            {isCurrentMonth && (transactions.length > 0 || budgetItems.length > 0) && (
+                <BudgetForecastCard forecast={monthlyForecast} isPrivacyMode={isPrivacyMode} />
+            )}
 
             {/* Graphique Recharts Dépenses mensuelles vs Budget cible (santé budgétaire) */}
             <MonthlySpendingVsBudgetChart

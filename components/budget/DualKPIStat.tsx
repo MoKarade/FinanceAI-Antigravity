@@ -19,6 +19,8 @@ import { useFinanceStore } from '../../store/useFinanceStore';
 
 interface DualKPIStatProps {
     label: string;
+    /** Libellé court optionnel sur mobile (< lg) pour éviter la troncature. */
+    shortLabel?: string;
     prevu: number;
     reel: number;
     /** [BUDGET-REEL-PREVISIONNEL-OBJECTIF] Cible saisie (Objectif) — 3e valeur, optionnelle. */
@@ -37,7 +39,7 @@ interface DualKPIStatProps {
 }
 
 export const DualKPIStat: React.FC<DualKPIStatProps> = ({
-    label, prevu, reel, objectif, titrePrevu, note, invertGoodBad = false, barre = 'ecart',
+    label, shortLabel, prevu, reel, objectif, titrePrevu, note, invertGoodBad = false, barre = 'ecart',
 }) => {
     const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
     const ecart = reel - prevu;
@@ -65,7 +67,14 @@ export const DualKPIStat: React.FC<DualKPIStatProps> = ({
     return (
         <div data-kpi={label} className="gf-stat-cell gf-quote-cell rounded-2xl bg-surface border border-bordure p-2.5 sm:px-3.5 sm:py-3 lg:px-[18px] lg:py-4 flex flex-col gap-1.5 sm:gap-2 min-w-0">
             <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-meta lg:text-[11px] lg:font-semibold lg:tracking-[0.06em] lg:uppercase text-ink-400 truncate">{label}</span>
+                <span className="font-mono text-meta lg:text-[11px] lg:font-semibold lg:tracking-[0.06em] lg:uppercase text-ink-400 truncate">
+                    {shortLabel ? (
+                        <>
+                            <span className="lg:hidden">{shortLabel}</span>
+                            <span className="hidden lg:inline">{label}</span>
+                        </>
+                    ) : label}
+                </span>
                 <span className="hidden lg:inline text-meta">{pct}</span>
             </div>
             {/* [D6-SR] — montants via PrivateAmount (blur visuel + masquage lecteur d'écran). */}
