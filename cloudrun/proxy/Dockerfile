@@ -2,6 +2,6 @@
 FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json relais.mjs server.mjs ./
+COPY package.json relais.mjs mcp.mjs server.mjs ./
 USER node
 CMD ["node", "server.mjs"]

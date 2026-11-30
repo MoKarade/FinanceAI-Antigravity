@@ -327,11 +327,11 @@ describe('GET /api/hub-costs (FinanceAI proxy)', () => {
         expect(rRich.status).toBe(200);
         expect((await rRich.json()).summary).toEqual({
             metrics: [
-                { label: 'À vérifier', value: '2', tone: 'warn' },
+                { label: 'À vérifier', value: '1', tone: 'warn' },
                 { label: 'Opérations (mois)', value: '3', tone: 'neutral' },
                 { label: 'Actifs suivis', value: '2', tone: 'neutral' },
             ],
-            alerts: [{ label: '2 opérations à vérifier', severity: 'warn', target: '#TRANSACTIONS' }],
+            alerts: [{ label: '1 opération à vérifier', severity: 'warn', target: '#TRANSACTIONS' }],
             highlights: [],
             activityToday: 1,
             activityWeek: 2,
@@ -1056,6 +1056,97 @@ describe('GET /api/hub-costs (FinanceAI proxy)', () => {
                 tone: 'neutral',
                 target: '#DASHBOARD',
             },
+        ]);
+    });
+
+    it('ignore les transactions déjà classées (confiance décimale ou Autre) et celles dans reviewedIds', async () => {
+        const nowSec = Math.floor(NOW_MS / 1000);
+        const jwt = signJwt({ iat: nowSec - 15, exp: nowSec + 3600 });
+
+        const cleanDoc = {
+            fields: {
+                statePayload: {
+                    mapValue: {
+                        fields: {
+                            _packedFormat: { stringValue: 'json_v1' },
+                            jsonChunks: {
+                                arrayValue: {
+                                    values: [
+                                        {
+                                            stringValue: JSON.stringify({
+                                                categoryReview: { reviewedIds: [-101, 202] },
+                                                transactions: [
+                                                    { id: 1, date: '2027-01-10', category: 'Abonnements', status: 'processed', confidence: 0.95 },
+                                                    { id: 2, date: '2027-01-11', category: 'Restaurants', status: 'processed', confidence: 0.75 },
+                                                    { id: 3, date: '2027-01-12', category: 'Loisirs', status: 'processed', confidence: 0.65 },
+                                                    { id: 4, date: '2027-01-13', category: 'Autre', status: 'processed', confidence: 0.8 },
+                                                    { id: -101, date: '2027-01-14', category: 'Non catégorisé', status: 'processed' },
+                                                    { id: 202, date: '2027-01-14', category: '', status: 'processed' },
+                                                    { id: 303, date: '2027-01-15', category: 'Non catégorisé', isVerified: true },
+                                                    { id: 304, date: '2027-01-15', category: 'Non catégorisé', status: 'manual' },
+                                                ],
+                                            }),
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        const rClean = await traiter(
+            new Request('http://relais.local/api/hub-costs', {
+                headers: { origin: 'https://hubperso.com', authorization: `Bearer ${jwt}` },
+            }),
+            { ...TEST_HUB_OPTS, fetchImpl: makeMockFetch(cleanDoc), now: () => NOW_MS },
+        );
+        expect(rClean.status).toBe(200);
+        const bodyClean = await rClean.json();
+        expect(bodyClean.summary.metrics[0]).toEqual({ label: 'À vérifier', value: '0', tone: 'good' });
+        expect(bodyClean.summary.alerts).toEqual([]);
+
+        const uncatDoc = {
+            fields: {
+                statePayload: {
+                    mapValue: {
+                        fields: {
+                            _packedFormat: { stringValue: 'json_v1' },
+                            jsonChunks: {
+                                arrayValue: {
+                                    values: [
+                                        {
+                                            stringValue: JSON.stringify({
+                                                categoryReview: { reviewedIds: [-101] },
+                                                transactions: [
+                                                    { id: -101, date: '2027-01-14', category: 'Non catégorisé', status: 'processed' },
+                                                    { id: 401, date: '2027-01-14', category: 'Non catégorisé', status: 'processed' },
+                                                    { id: 402, date: '2027-01-15', category: '', status: 'processed' },
+                                                    { id: 403, date: '2027-01-15', category: 'Abonnements', status: 'processed', confidence: 0.7 },
+                                                ],
+                                            }),
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        };
+
+        const rUncat = await traiter(
+            new Request('http://relais.local/api/hub-costs', {
+                headers: { origin: 'https://hubperso.com', authorization: `Bearer ${jwt}` },
+            }),
+            { ...TEST_HUB_OPTS, fetchImpl: makeMockFetch(uncatDoc), now: () => NOW_MS },
+        );
+        expect(rUncat.status).toBe(200);
+        const bodyUncat = await rUncat.json();
+        expect(bodyUncat.summary.metrics[0]).toEqual({ label: 'À vérifier', value: '2', tone: 'warn' });
+        expect(bodyUncat.summary.alerts).toEqual([
+            { label: '2 opérations à vérifier', severity: 'warn', target: '#TRANSACTIONS' },
         ]);
     });
 });

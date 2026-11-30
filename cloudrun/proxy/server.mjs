@@ -13,6 +13,7 @@ const HUB_OPTS = {
     financeaiProjectId: process.env.FINANCEAI_PROJECT_ID ?? process.env.GOOGLE_CLOUD_PROJECT,
     firestoreDatabaseId: process.env.FINANCEAI_FIRESTORE_DB_ID,
     fintableToken: process.env.FINTABLE_TOKEN,
+    mcpToken: process.env.MCP_TOKEN,
 };
 
 function lireCorpsHttp(req, maxOctets) {

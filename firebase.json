@@ -11,6 +11,27 @@
     ],
     "rewrites": [
       {
+        "source": "/.well-known/oauth-protected-resource",
+        "run": {
+          "serviceId": "financeai-proxy",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/.well-known/oauth-protected-resource/api/mcp",
+        "run": {
+          "serviceId": "financeai-proxy",
+          "region": "us-central1"
+        }
+      },
+      {
+        "source": "/.well-known/oauth-authorization-server",
+        "run": {
+          "serviceId": "financeai-proxy",
+          "region": "us-central1"
+        }
+      },
+      {
         "source": "/api/**",
         "run": {
           "serviceId": "financeai-proxy",

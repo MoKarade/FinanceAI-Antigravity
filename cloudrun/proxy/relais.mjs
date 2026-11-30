@@ -6,6 +6,7 @@
 // Le jeton Fintable vient du navigateur (`Authorization: Bearer …`), il est relayé tel quel, JAMAIS stocké ni journalisé.
 
 import { createPublicKey, createVerify } from 'node:crypto';
+import { resetMcpTestState, traiterMcpFinance } from './mcp.mjs';
 
 const DELAI_AMONT_MS = 15_000;
 const DEBIT_PROXY_PAR_MIN = 120;
@@ -184,6 +185,7 @@ export function reinitialiserLimites() {
     cachedOwnerUid = null;
     hubLivePortfolioCache = null;
     hubLiveBankCache = { fetchedAt: 0, value: null };
+    resetMcpTestState();
 }
 
 function poser(cle, valeur, maintenant) {
@@ -1150,9 +1152,9 @@ async function recupererLiquiditesFintableHub(fintableToken, fxRates, fetchFn, n
     const accounts = Array.isArray(body?.data) ? body.data : [];
     let totalCad = 0;
     let accountCount = 0;
+    const rawAccounts = [];
     for (const acc of accounts) {
         if (!acc || typeof acc !== 'object' || acc.enabled === false) continue;
-        if (typeof acc.type !== 'string' || !/^depository\b/i.test(acc.type.trim())) continue;
         let bal = Number(acc.balance);
         if (!Number.isFinite(bal)) continue;
 
@@ -1173,6 +1175,17 @@ async function recupererLiquiditesFintableHub(fintableToken, fxRates, fetchFn, n
                 continue;
             }
         }
+        rawAccounts.push({
+            id: acc.id ?? null,
+            name: acc.display_name ?? acc.name ?? null,
+            type: acc.type ?? null,
+            currency: cur,
+            balance: Number(bal.toFixed(2)),
+            balanceCad: Number((bal * factor).toFixed(2)),
+            lastTxDate: acc.last_tx_date ?? null,
+            updatedAt: acc.updated_at ?? null,
+        });
+        if (typeof acc.type !== 'string' || !/^depository\b/i.test(acc.type.trim())) continue;
         totalCad += bal * factor;
         accountCount += 1;
     }
@@ -1181,6 +1194,7 @@ async function recupererLiquiditesFintableHub(fintableToken, fxRates, fetchFn, n
     const result = {
         balanceCad: Number(totalCad.toFixed(2)),
         accountCount,
+        accounts: rawAccounts,
         fetchedAt: nowMs,
     };
     if (useCache) {
@@ -1494,16 +1508,20 @@ function analyserActiviteFinance(extracted, today, weekStart, month) {
     let txMonth = null;
 
     if (Array.isArray(transactions)) {
+        const reviewedSet = new Set(Array.isArray(extracted.reviewedIds) ? extracted.reviewedIds.map(String) : []);
         needsReview = 0;
         txToday = 0;
         txWeek = 0;
         txMonth = 0;
         for (const tx of transactions) {
             if (!tx || typeof tx !== 'object' || tx.isDuplicate || tx.isTransfer) continue;
+            const alreadyValidated =
+                Boolean(tx.isVerified) ||
+                tx.status === 'manual' ||
+                (tx.id !== undefined && tx.id !== null && reviewedSet.has(String(tx.id)));
             const cat = typeof tx.category === 'string' ? tx.category.trim() : '';
-            const uncat = !cat || /^(non[- ]?cat|uncategorized|autre|à classer)/i.test(cat);
-            const lowConf = !tx.isVerified && tx.status !== 'manual' && typeof tx.confidence === 'number' && tx.confidence > 0 && tx.confidence < 75;
-            if (uncat || lowConf) needsReview += 1;
+            const uncat = !cat || /^(non[- ]?cat|uncategorized|inconnu|unknown|à classer)/i.test(cat);
+            if (!alreadyValidated && uncat) needsReview += 1;
 
             const txDate = typeof tx.date === 'string' ? tx.date.slice(0, 10) : '';
             if (DATE_CLE_RE.test(txDate)) {
@@ -1558,6 +1576,8 @@ function extraireCoutsDepuisStatePayload(statePayloadField) {
         totalUsd: null,
         byDay: {},
         transactions: null,
+        reviewedIds: [],
+        budgetItems: null,
         transactionsSharded: false,
         assets: null,
         assetsCount: null,
@@ -1581,6 +1601,10 @@ function extraireCoutsDepuisStatePayload(statePayloadField) {
             const val = parsed?.aiChatCostUsdTotal;
             const totalUsd = typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : null;
             const transactions = Array.isArray(parsed?.transactions) ? parsed.transactions : null;
+            const reviewedIds = Array.isArray(parsed?.categoryReview?.reviewedIds)
+                ? parsed.categoryReview.reviewedIds.map((id) => String(id))
+                : [];
+            const budgetItems = Array.isArray(parsed?.budgetItems) ? parsed.budgetItems : null;
             const assets = Array.isArray(parsed?.assets) ? parsed.assets : null;
             const assetsCount = assets ? assets.length : null;
             const fxRates = parsed?.fxRates && typeof parsed.fxRates === 'object' ? parsed.fxRates : null;
@@ -1593,6 +1617,8 @@ function extraireCoutsDepuisStatePayload(statePayloadField) {
                 totalUsd,
                 byDay: nettoyerByDay(parsed?.aiChatCostUsdByDay),
                 transactions,
+                reviewedIds,
+                budgetItems,
                 transactionsSharded,
                 assets,
                 assetsCount,
@@ -1733,6 +1759,100 @@ function payloadCoutsVideFinance() {
     };
 }
 
+async function chargerWorkspaceFinanceLiveHub(opts, forceRefresh, signal) {
+    const ownerEmail = obtenirHubpersoOwnerEmail(opts);
+    const firestoreBase = obtenirFinanceaiFirestoreBase(opts);
+    if (!firestoreBase) {
+        const err = new Error('service_not_configured');
+        err.code = 'service_not_configured';
+        throw err;
+    }
+
+    const fetchFn = opts.fetchImpl ?? fetch;
+    const nowMs = (opts.now ?? Date.now)();
+    const adcToken = await obtenirJetonAdc(fetchFn, nowMs, signal);
+    const fsHeaders = { authorization: `Bearer ${adcToken}`, 'content-type': 'application/json' };
+
+    if (!cachedOwnerUid) {
+        const qRep = await fetchFn(`${firestoreBase}:runQuery`, {
+            method: 'POST',
+            headers: fsHeaders,
+            body: JSON.stringify({
+                structuredQuery: {
+                    from: [{ collectionId: 'users' }],
+                    where: {
+                        fieldFilter: {
+                            field: { fieldPath: 'email' },
+                            op: 'EQUAL',
+                            value: { stringValue: ownerEmail },
+                        },
+                    },
+                    select: { fields: [{ fieldPath: 'uid' }] },
+                    limit: 1,
+                },
+            }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(DELAI_AMONT_MS)]),
+        });
+        if (!qRep.ok) throw new Error(`runQuery HTTP ${qRep.status}`);
+        const rows = await qRep.json();
+        const doc = Array.isArray(rows) ? rows[0]?.document : null;
+        const resolved = doc?.fields?.uid?.stringValue ?? doc?.name?.split('/').pop() ?? null;
+        if (!resolved || !/^[a-zA-Z0-9_-]{1,128}$/.test(resolved)) {
+            return null;
+        }
+        cachedOwnerUid = resolved;
+    }
+
+    const wRep = await fetchFn(
+        `${firestoreBase}/workspaces/${encodeURIComponent(cachedOwnerUid)}?mask.fieldPaths=statePayload&mask.fieldPaths=updatedAt`,
+        {
+            method: 'GET',
+            headers: { authorization: `Bearer ${adcToken}` },
+            signal: AbortSignal.any([signal, AbortSignal.timeout(DELAI_AMONT_MS)]),
+        },
+    );
+    if (wRep.status === 404) return null;
+    if (!wRep.ok) throw new Error(`workspace HTTP ${wRep.status}`);
+
+    const wDoc = await wRep.json();
+    const extracted = extraireCoutsDepuisStatePayload(wDoc?.fields?.statePayload);
+    if (extracted.transactionsSharded) {
+        const sharded = await chargerTransactionsMensuellesHub(firestoreBase, cachedOwnerUid, adcToken, fetchFn, signal);
+        extracted.transactions = [...sharded, ...(Array.isArray(extracted.transactions) ? extracted.transactions : [])];
+    }
+    if (Array.isArray(extracted.assets) && extracted.assets.length > 0) {
+        const enriched = await enrichirPortefeuilleLiveHub(
+            extracted.assets,
+            extracted.fxRates,
+            fetchFn,
+            nowMs,
+            signal,
+            !opts.fetchImpl && !forceRefresh,
+        );
+        extracted.assets = enriched.assets;
+        extracted.fxRates = enriched.fxRates;
+    }
+    const hasManualCash = extracted.projection?.useManualBalances === true && Number.isFinite(Number(extracted.projection?.manualCash));
+    if (opts.fintableToken && !hasManualCash) {
+        const liveBank = await recupererLiquiditesFintableHub(
+            opts.fintableToken,
+            extracted.fxRates,
+            fetchFn,
+            nowMs,
+            signal,
+            !opts.fetchImpl && !forceRefresh,
+        );
+        if (liveBank) extracted.liveBank = liveBank;
+    }
+    const updatedAtRaw = wDoc?.fields?.updatedAt?.timestampValue ?? wDoc?.updateTime ?? null;
+    const updatedAt = typeof updatedAtRaw === 'string' && !Number.isNaN(Date.parse(updatedAtRaw))
+        ? new Date(updatedAtRaw).toISOString()
+        : null;
+    const { today, month, weekStart } = datesTorontoHub(nowMs);
+    const summary = analyserActiviteFinance(extracted, today, weekStart, month);
+    return { extracted, updatedAt, nowMs, summary, today, weekStart, month };
+}
+
 export async function proxyHubCosts(request, opts = {}) {
     const cors = hubCorsHeaders(request);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
@@ -1759,97 +1879,17 @@ export async function proxyHubCosts(request, opts = {}) {
         });
     }
 
-    const ownerEmail = obtenirHubpersoOwnerEmail(opts);
-    const firestoreBase = obtenirFinanceaiFirestoreBase(opts);
-    if (!firestoreBase) {
+    if (!obtenirFinanceaiFirestoreBase(opts)) {
         return jsonReponse({ error: 'service_not_configured' }, 503, 'no-store', cors);
     }
 
     try {
-        const fetchFn = opts.fetchImpl ?? fetch;
-        const nowMs = (opts.now ?? Date.now)();
-        const adcToken = await obtenirJetonAdc(fetchFn, nowMs, request.signal);
-        const fsHeaders = { authorization: `Bearer ${adcToken}`, 'content-type': 'application/json' };
-
-        if (!cachedOwnerUid) {
-            const qRep = await fetchFn(`${firestoreBase}:runQuery`, {
-                method: 'POST',
-                headers: fsHeaders,
-                body: JSON.stringify({
-                    structuredQuery: {
-                        from: [{ collectionId: 'users' }],
-                        where: {
-                            fieldFilter: {
-                                field: { fieldPath: 'email' },
-                                op: 'EQUAL',
-                                value: { stringValue: ownerEmail },
-                            },
-                        },
-                        select: { fields: [{ fieldPath: 'uid' }] },
-                        limit: 1,
-                    },
-                }),
-                signal: AbortSignal.any([request.signal, AbortSignal.timeout(DELAI_AMONT_MS)]),
-            });
-            if (!qRep.ok) throw new Error(`runQuery HTTP ${qRep.status}`);
-            const rows = await qRep.json();
-            const doc = Array.isArray(rows) ? rows[0]?.document : null;
-            const resolved = doc?.fields?.uid?.stringValue ?? doc?.name?.split('/').pop() ?? null;
-            if (!resolved || !/^[a-zA-Z0-9_-]{1,128}$/.test(resolved)) {
-                return jsonReponse(payloadCoutsVideFinance(), 200, 'no-store', cors);
-            }
-            cachedOwnerUid = resolved;
-        }
-
-        const wRep = await fetchFn(
-            `${firestoreBase}/workspaces/${encodeURIComponent(cachedOwnerUid)}?mask.fieldPaths=statePayload&mask.fieldPaths=updatedAt`,
-            {
-                method: 'GET',
-                headers: { authorization: `Bearer ${adcToken}` },
-                signal: AbortSignal.any([request.signal, AbortSignal.timeout(DELAI_AMONT_MS)]),
-            },
-        );
-        if (wRep.status === 404) {
+        const forceRefresh = new URL(request.url).searchParams.get('refresh') === '1';
+        const state = await chargerWorkspaceFinanceLiveHub(opts, forceRefresh, request.signal);
+        if (!state) {
             return jsonReponse(payloadCoutsVideFinance(), 200, 'no-store', cors);
         }
-        if (!wRep.ok) throw new Error(`workspace HTTP ${wRep.status}`);
-
-        const wDoc = await wRep.json();
-        const extracted = extraireCoutsDepuisStatePayload(wDoc?.fields?.statePayload);
-        if (extracted.transactionsSharded) {
-            const sharded = await chargerTransactionsMensuellesHub(firestoreBase, cachedOwnerUid, adcToken, fetchFn, request.signal);
-            extracted.transactions = [...sharded, ...(Array.isArray(extracted.transactions) ? extracted.transactions : [])];
-        }
-        const forceRefresh = new URL(request.url).searchParams.get('refresh') === '1';
-        if (Array.isArray(extracted.assets) && extracted.assets.length > 0) {
-            const enriched = await enrichirPortefeuilleLiveHub(
-                extracted.assets,
-                extracted.fxRates,
-                fetchFn,
-                nowMs,
-                request.signal,
-                !opts.fetchImpl && !forceRefresh,
-            );
-            extracted.assets = enriched.assets;
-            extracted.fxRates = enriched.fxRates;
-        }
-        const hasManualCash = extracted.projection?.useManualBalances === true && Number.isFinite(Number(extracted.projection?.manualCash));
-        if (opts.fintableToken && !hasManualCash) {
-            const liveBank = await recupererLiquiditesFintableHub(
-                opts.fintableToken,
-                extracted.fxRates,
-                fetchFn,
-                nowMs,
-                request.signal,
-                !opts.fetchImpl && !forceRefresh,
-            );
-            if (liveBank) extracted.liveBank = liveBank;
-        }
-        const updatedAtRaw = wDoc?.fields?.updatedAt?.timestampValue ?? wDoc?.updateTime ?? null;
-        const updatedAt = typeof updatedAtRaw === 'string' && !Number.isNaN(Date.parse(updatedAtRaw))
-            ? new Date(updatedAtRaw).toISOString()
-            : null;
-        return jsonReponse(construirePayloadCoutsFinance(extracted, updatedAt, nowMs), 200, 'no-store', cors);
+        return jsonReponse(construirePayloadCoutsFinance(state.extracted, state.updatedAt, state.nowMs), 200, 'no-store', cors);
     } catch {
         return jsonReponse({ error: 'upstream_error' }, 502, 'no-store', cors);
     }
@@ -1860,6 +1900,25 @@ export async function traiter(request, opts = {}) {
     const { pathname } = new URL(request.url);
     try {
         if (pathname === '/api/sante') return repondreSante(request);
+        if (
+            pathname === '/.well-known/oauth-protected-resource' ||
+            pathname === '/.well-known/oauth-protected-resource/api/mcp' ||
+            pathname === '/.well-known/oauth-authorization-server' ||
+            pathname === '/api/mcp' ||
+            pathname.startsWith('/api/mcp/')
+        ) {
+            return await traiterMcpFinance(request, opts, {
+                fxToCad: fxToCadAssetHub,
+                loadFinanceState: async () => {
+                    const state = await chargerWorkspaceFinanceLiveHub(opts, true, request.signal);
+                    if (!state) {
+                        const { today, month, weekStart } = datesTorontoHub((opts.now ?? Date.now)());
+                        return { extracted: {}, updatedAt: null, summary: null, today, weekStart, month };
+                    }
+                    return state;
+                },
+            });
+        }
         if (pathname === '/api/hub-costs') return await proxyHubCosts(request, opts);
         if (pathname === '/api/proxy/fintable' || pathname.startsWith('/api/fintable/')) return await proxyFintable(request, opts);
         if (pathname === '/api/yahoo/history' || pathname.startsWith('/api/history/yahoo/')) return await proxyYahooHistorique(request, opts);

@@ -1,0 +1,275 @@
+// @vitest-environment node
+import { createHash } from 'node:crypto';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { reinitialiserLimites, traiter } from '../../cloudrun/proxy/relais.mjs';
+
+const TEST_OWNER_EMAIL = 'proprietaire@example.com';
+const TEST_PROJECT_ID = 'demo-financeai';
+const TEST_DB_ID = 'demo-db';
+const TEST_MCP_TOKEN = 'test-mcp-token-secret-48chars-minimum-value-1234';
+const NOW_MS = 1_800_000_000_000;
+
+const BASE_OPTS = {
+    hubOwnerEmail: TEST_OWNER_EMAIL,
+    financeaiProjectId: TEST_PROJECT_ID,
+    firestoreDatabaseId: TEST_DB_ID,
+    mcpToken: TEST_MCP_TOKEN,
+    fintableToken: 'test-fintable-tok',
+    now: () => NOW_MS,
+};
+
+function pkcePair() {
+    const verifier = 'verifier_secret_value_for_pkce_s256_validation_0123456789';
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    return { verifier, challenge };
+}
+
+function makeWorkspaceFetch() {
+    const stateJson = JSON.stringify({
+        aiChatCostUsdTotal: 3.25,
+        aiChatCostUsdByDay: { '2027-01-15': 0.5 },
+        fxRates: { USD: 1.4, CAD: 1 },
+        budgetItems: [{ category: 'Épicerie', target: 800 }],
+        assets: [
+            { symbol: 'VFV', name: 'Vanguard S&P 500', quantity: 10, currency: 'CAD', currentPrice: 120 },
+        ],
+        transactions: [
+            { id: 1, date: '2027-01-15', payee: 'IGA', amount: -120, category: 'Épicerie', isVerified: true },
+            { id: 2, date: '2027-01-10', payee: 'Hydro', amount: -90, category: 'Logement', isVerified: true },
+        ],
+    });
+    const wDoc = {
+        updateTime: '2027-01-15T18:00:00Z',
+        fields: {
+            statePayload: {
+                mapValue: {
+                    fields: {
+                        _packedFormat: { stringValue: 'json_v1' },
+                        jsonChunks: { arrayValue: { values: [{ stringValue: stateJson }] } },
+                    },
+                },
+            },
+        },
+    };
+    return (async (url) => {
+        const u = String(url);
+        if (u.includes('metadata.google.internal')) {
+            return new Response(JSON.stringify({ access_token: 'adc-tok', expires_in: 600 }), { status: 200 });
+        }
+        if (u.includes(':runQuery')) {
+            return new Response(JSON.stringify([{ document: { name: 'users/u1', fields: { uid: { stringValue: 'u1' } } } }]), { status: 200 });
+        }
+        if (u.includes('/workspaces/u1')) {
+            return new Response(JSON.stringify(wDoc), { status: 200 });
+        }
+        if (u === 'https://fintable.io/api/v2/accounts') {
+            return new Response(
+                JSON.stringify({
+                    data: [
+                        { id: 'a1', name: 'Chèque', type: 'depository / checking', currency: 'CAD', balance: '500.00', enabled: true },
+                        { id: 'a2', name: 'Épargne', type: 'depository / savings', currency: 'CAD', balance: '23400.00', enabled: true },
+                    ],
+                }),
+                { status: 200 },
+            );
+        }
+        if (u.includes('bankofcanada.ca/valet/observations') || u.includes('query1.finance.yahoo.com')) {
+            return new Response('{}', { status: 404 });
+        }
+        return new Response('{}', { status: 404 });
+    });
+}
+
+describe('FinanceAI Streamable HTTP MCP & OAuth 2.1', () => {
+    beforeEach(() => {
+        reinitialiserLimites();
+    });
+
+    it('renvoie 503 sans MCP_TOKEN et 401 avec WWW-Authenticate sans autorisation', async () => {
+        const r503 = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+            }),
+            { ...BASE_OPTS, mcpToken: '' },
+        );
+        expect(r503.status).toBe(503);
+
+        const r401 = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { host: 'finance.hubperso.com' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+            }),
+            BASE_OPTS,
+        );
+        expect(r401.status).toBe(401);
+        expect(r401.headers.get('www-authenticate')).toContain('/.well-known/oauth-protected-resource');
+    });
+
+    it('expose .well-known metadata et le flux OAuth 2.1 DCR + PKCE S256 pour Gemini et refuse une origine piège', async () => {
+        const rPrm = await traiter(
+            new Request('https://finance.hubperso.com/.well-known/oauth-protected-resource/api/mcp', {
+                headers: { host: 'finance.hubperso.com' },
+            }),
+            BASE_OPTS,
+        );
+        expect(rPrm.status).toBe(200);
+        const prm = await rPrm.json();
+        expect(prm.resource).toBe('https://finance.hubperso.com/api/mcp');
+        expect(prm.authorization_servers).toEqual(['https://finance.hubperso.com']);
+
+        const rBad = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp/oauth/register', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    redirect_uris: [
+                        'https://gemini.google.com.evil.com/cb',
+                        'https://evil.googleusercontent.com/cb',
+                    ],
+                }),
+            }),
+            BASE_OPTS,
+        );
+        expect(rBad.status).toBe(400);
+
+        const rVertex = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp/oauth/register', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    redirect_uris: [
+                        'https://vertexaisearch.cloud.google.com/oauth-redirect',
+                        'https://oauth-redirect-sandbox.googleusercontent.com/r/abc',
+                    ],
+                }),
+            }),
+            BASE_OPTS,
+        );
+        expect(rVertex.status).toBe(201);
+
+        const rReg = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp/oauth/register', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ redirect_uris: ['https://oauth-redirect.googleusercontent.com/cb'] }),
+            }),
+            BASE_OPTS,
+        );
+        expect(rReg.status).toBe(201);
+        const client = await rReg.json();
+        const { verifier, challenge } = pkcePair();
+
+        const rAuth = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp/oauth/authorize', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({
+                    client_id: client.client_id,
+                    redirect_uri: 'https://oauth-redirect.googleusercontent.com/cb',
+                    state: 'st1',
+                    code_challenge: challenge,
+                    code_challenge_method: 'S256',
+                    cle: TEST_MCP_TOKEN,
+                }).toString(),
+            }),
+            BASE_OPTS,
+        );
+        expect(rAuth.status).toBe(302);
+        const code = new URL(rAuth.headers.get('location')).searchParams.get('code');
+        expect(code).toBeTruthy();
+
+        const rTok = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp/oauth/token', {
+                method: 'POST',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({
+                    grant_type: 'authorization_code',
+                    client_id: client.client_id,
+                    client_secret: client.client_secret,
+                    redirect_uri: 'https://oauth-redirect.googleusercontent.com/cb',
+                    code: code,
+                    code_verifier: verifier,
+                }).toString(),
+            }),
+            BASE_OPTS,
+        );
+        expect(rTok.status).toBe(200);
+        const tokens = await rTok.json();
+        expect(tokens.access_token).toMatch(/^fa1\./);
+
+        const rInit = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${tokens.access_token}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'initialize',
+                    params: { protocolVersion: '2025-03-26' },
+                }),
+            }),
+            BASE_OPTS,
+        );
+        expect(rInit.status).toBe(200);
+        expect((await rInit.json()).result.serverInfo.name).toBe('financeai');
+    });
+
+    it('exécute tools/list et tools/call (overview, bank_accounts, transactions) avec Bearer MCP_TOKEN', async () => {
+        const fetchImpl = makeWorkspaceFetch();
+        const opts = { ...BASE_OPTS, fetchImpl };
+
+        const rList = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+            }),
+            opts,
+        );
+        expect(rList.status).toBe(200);
+        const tools = (await rList.json()).result.tools.map((t) => t.name);
+        expect(tools).toEqual([
+            'financeai_overview',
+            'financeai_holdings',
+            'financeai_bank_accounts',
+            'financeai_transactions',
+            'financeai_budget',
+        ]);
+
+        const rOv = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 3,
+                    method: 'tools/call',
+                    params: { name: 'financeai_overview', arguments: {} },
+                }),
+            }),
+            opts,
+        );
+        expect(rOv.status).toBe(200);
+        const ovData = JSON.parse((await rOv.json()).result.content[0].text);
+        expect(ovData.liquiditesBanqueCad).toBe(23900);
+
+        const rTx = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 4,
+                    method: 'tools/call',
+                    params: { name: 'financeai_transactions', arguments: { query: 'iga' } },
+                }),
+            }),
+            opts,
+        );
+        const txData = JSON.parse((await rTx.json()).result.content[0].text);
+        expect(txData.totalMatched).toBe(1);
+        expect(txData.transactions[0].payee).toBe('IGA');
+    });
+});
