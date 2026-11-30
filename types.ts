@@ -1420,4 +1420,10 @@ export interface RecurringItem {
   category: string;
   lastDate: string;
   yearlyCost: number;
+  kind?: 'fixe' | 'abonnement';
+  cadence?: 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
+  /** Clé d'origine d'une détection renommée pour éviter les doublons au re-scan. */
+  sourceKey?: string;
+  /** Créée manuellement par l'utilisateur avant d'avoir 2 transactions. */
+  manual?: boolean;
 }

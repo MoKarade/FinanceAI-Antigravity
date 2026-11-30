@@ -4,15 +4,39 @@ import type { RecurringItem } from '../types';
 // Identité d'un abonnement = le MARCHAND normalisé : un même marchand = un seul abo
 // (deux détections du même service ne se dédoublent pas, et épingler est idempotent).
 
+export type SubscriptionCadence = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
+
+/** Facteur multiplicateur annuel d'une cadence donnée. */
+export function yearlyMultiplierForCadence(cadence: SubscriptionCadence): number {
+    switch (cadence) {
+        case 'weekly': return 52;
+        case 'biweekly': return 26;
+        case 'monthly': return 12;
+        case 'quarterly': return 4;
+        case 'yearly': return 1;
+    }
+}
+
+/** Calcule le coût annualisé arrondi à 2 décimales pour une cadence donnée (<= 0 ou non fini → 0). */
+export function computeYearlyCost(amount: number, cadence: SubscriptionCadence): number {
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    return Math.round(amount * yearlyMultiplierForCadence(cadence) * 100) / 100;
+}
+
 /** Clé d'identité = marchand normalisé (trim + minuscule). */
 export function subscriptionKey(s: Pick<RecurringItem, 'payee'>): string {
     return (s.payee ?? '').trim().toLowerCase();
 }
 
-/** L'abo est-il déjà épinglé (présent dans la liste persistée, par marchand) ? */
-export function isPinned(pinned: readonly RecurringItem[], sub: Pick<RecurringItem, 'payee'>): boolean {
+/** L'abo est-il déjà épinglé (présent dans la liste persistée, par marchand ou sourceKey) ? */
+export function isPinned(pinned: readonly RecurringItem[], sub: Pick<RecurringItem, 'payee' | 'sourceKey'>): boolean {
     const key = subscriptionKey(sub);
-    return pinned.some((p) => subscriptionKey(p) === key);
+    const src = (sub.sourceKey ?? '').trim().toLowerCase();
+    return pinned.some((p) => {
+        const pk = subscriptionKey(p);
+        const psrc = (p.sourceKey ?? '').trim().toLowerCase();
+        return pk === key || (src !== '' && (pk === src || psrc === src)) || (psrc !== '' && psrc === key);
+    });
 }
 
 // ── [SUBS-TAB] Marchands ÉCARTÉS (« ce n'est pas un abonnement ») ────────────────────────────
@@ -29,14 +53,20 @@ export function isPinned(pinned: readonly RecurringItem[], sub: Pick<RecurringIt
 // pourquoi Netflix a disparu de sa liste. Le compte des écartés doit rester visible à l'écran.
 
 /** Le marchand a-t-il été écarté explicitement ? */
-export function isDismissed(dismissedKeys: readonly string[], sub: Pick<RecurringItem, 'payee'>): boolean {
-    return dismissedKeys.includes(subscriptionKey(sub));
+export function isDismissed(dismissedKeys: readonly string[], sub: Pick<RecurringItem, 'payee' | 'sourceKey'>): boolean {
+    const key = subscriptionKey(sub);
+    const src = (sub.sourceKey ?? '').trim().toLowerCase();
+    return dismissedKeys.includes(key) || (src !== '' && dismissedKeys.includes(src));
 }
 
-/** Écarte un marchand (idempotent). Renvoie une nouvelle liste de clés. */
-export function dismissSubscription(dismissedKeys: readonly string[], sub: Pick<RecurringItem, 'payee'>): string[] {
+/** Écarte un marchand (idempotent, incluant sourceKey si renommé). Renvoie une nouvelle liste de clés. */
+export function dismissSubscription(dismissedKeys: readonly string[], sub: Pick<RecurringItem, 'payee' | 'sourceKey'>): string[] {
     const key = subscriptionKey(sub);
-    return dismissedKeys.includes(key) ? [...dismissedKeys] : [...dismissedKeys, key];
+    const src = (sub.sourceKey ?? '').trim().toLowerCase();
+    const next = [...dismissedKeys];
+    if (key && !next.includes(key)) next.push(key);
+    if (src && !next.includes(src)) next.push(src);
+    return next;
 }
 
 /** Ré-autorise un marchand écarté (le rend de nouveau détectable). */
@@ -45,16 +75,8 @@ export function restoreSubscription(dismissedKeys: readonly string[], key: strin
 }
 
 /**
- * Liste à AFFICHER = abos ÉPINGLÉS (persistés) + abos DÉTECTÉS non déjà épinglés (dédup par marchand),
- * moins les marchands ÉCARTÉS. Les épinglés gagnent (montant/jour confirmés par l'utilisateur priment
- * sur une re-détection). Pur.
- *
- * ⚠️ Le filtre des écartés s'applique AUSSI aux épinglés : écarter puis ré-actualiser ne doit pas
- * ressusciter l'abo par la porte de derrière. Le handler d'UI désépingle en même temps, mais le
- * module ne s'y FIE pas — un état incohérent venant du Drive ou d'un backup se corrige ici.
- *
- * ⚠️ `dismissedKeys` est OPTIONNEL et vaut `[]` par défaut : champ additif, aucun bump de schéma,
- * et tout appelant existant garde un comportement bit-identique.
+ * Liste à AFFICHER = abos ÉPINGLÉS (persistés) + abos DÉTECTÉS non déjà épinglés (dédup par marchand
+ * ou par `sourceKey` en cas de renommage), moins les marchands ÉCARTÉS.
  */
 export function mergeSubscriptions(
     pinned: readonly RecurringItem[],
@@ -62,11 +84,22 @@ export function mergeSubscriptions(
     dismissedKeys: readonly string[] = [],
 ): RecurringItem[] {
     const dismissed = new Set(dismissedKeys);
-    const keptPinned = pinned.filter((p) => !dismissed.has(subscriptionKey(p)));
-    const seen = new Set(keptPinned.map(subscriptionKey));
+    const keptPinned = pinned.filter((p) => {
+        const k = subscriptionKey(p);
+        const src = (p.sourceKey ?? '').trim().toLowerCase();
+        return !dismissed.has(k) && (!src || !dismissed.has(src));
+    });
+    const seen = new Set<string>();
+    for (const p of keptPinned) {
+        const k = subscriptionKey(p);
+        if (k) seen.add(k);
+        const src = (p.sourceKey ?? '').trim().toLowerCase();
+        if (src) seen.add(src);
+    }
     const extra = detected.filter((d) => {
         const k = subscriptionKey(d);
-        return !seen.has(k) && !dismissed.has(k);
+        const src = (d.sourceKey ?? '').trim().toLowerCase();
+        return !seen.has(k) && !dismissed.has(k) && (!src || (!seen.has(src) && !dismissed.has(src)));
     });
     return [...keptPinned, ...extra];
 }
@@ -77,9 +110,33 @@ export function addSubscription(pinned: readonly RecurringItem[], sub: Recurring
     return [...pinned, sub];
 }
 
-/** Désépingle l'abo dont le marchand correspond à `key` (clé normalisée). Renvoie une nouvelle liste. */
+/** Insère ou met à jour un élément épinglé (par clé courante, `previousKey` ou `sourceKey`). */
+export function upsertSubscription(
+    pinned: readonly RecurringItem[],
+    updated: RecurringItem,
+    previousKey?: string,
+): RecurringItem[] {
+    const targetKey = subscriptionKey(updated);
+    const prevNorm = (previousKey ?? '').trim().toLowerCase();
+    const srcNorm = (updated.sourceKey ?? '').trim().toLowerCase();
+    const candidates = new Set([targetKey, prevNorm, srcNorm].filter(Boolean));
+    const idx = pinned.findIndex((p) => {
+        const pk = subscriptionKey(p);
+        const psrc = (p.sourceKey ?? '').trim().toLowerCase();
+        return candidates.has(pk) || (psrc !== '' && candidates.has(psrc));
+    });
+    if (idx < 0) return [...pinned, updated];
+    return pinned.map((p, i) => (i === idx ? updated : p));
+}
+
+/** Désépingle l'abo dont le marchand ou `sourceKey` correspond à `key` (clé normalisée). Renvoie une nouvelle liste. */
 export function removeSubscription(pinned: readonly RecurringItem[], key: string): RecurringItem[] {
-    return pinned.filter((p) => subscriptionKey(p) !== key);
+    const norm = key.trim().toLowerCase();
+    return pinned.filter((p) => {
+        const pk = subscriptionKey(p);
+        const psrc = (p.sourceKey ?? '').trim().toLowerCase();
+        return pk !== norm && psrc !== norm;
+    });
 }
 
 // [PLANNING-ANNUAL-SUB-12X] `yearlyCost` est la source de vérité du coût annualisé d'un abo

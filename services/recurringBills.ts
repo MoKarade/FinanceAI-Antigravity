@@ -17,6 +17,12 @@ const DAY_MS = 86_400_000;
 
 export type RecurringCadence = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
 
+export interface BillPaymentEntry {
+    date: string;
+    amount: number;
+    payee: string;
+}
+
 export interface DetectedRecurringBill extends RecurringItem {
     kind: 'fixe' | 'abonnement';
     cadence: RecurringCadence;
@@ -27,6 +33,28 @@ export interface DetectedRecurringBill extends RecurringItem {
     remainingThisMonthAmount: number;
     nextDueDateIso: string | null;
     amountTrendPct: number | null;
+    lastAmount: number;
+    previousAmount: number | null;
+    isOverdueThisMonth: boolean;
+    recentPayments: BillPaymentEntry[];
+}
+
+export interface MonthlyBillOccurrence {
+    id: string;
+    billKey: string;
+    payee: string;
+    category: string;
+    kind: 'fixe' | 'abonnement';
+    cadence: RecurringCadence;
+    dayOfMonth: number;
+    dueDateIso: string;
+    expectedAmount: number;
+    paidAmount: number | null;
+    paidDateIso: string | null;
+    status: 'paid' | 'overdue' | 'upcoming_soon' | 'upcoming';
+    daysUntilDue: number;
+    amountTrendPct: number | null;
+    bill: RecurringItem | DetectedRecurringBill;
 }
 
 export interface RecurringBillMonthSummary {
@@ -67,7 +95,8 @@ const UTILITY_OR_FIXED_KEYWORDS = [
 const FIXED_KIND_KEYWORDS = [
     'logement', 'assurance', 'assurances', 'frais bancaires', 'hydro', 'energir',
     'loyer', 'hypotheque', 'mortgage', 'pret', 'auto', 'garderie', 'taxe', 'taxes',
-    'pension', 'electricite',
+    'pension', 'electricite', 'internet', 'cellulaire', 'mobile',
+    'videotron', 'bell', 'telus', 'fizz', 'rogers', 'cogeco', 'ebox', 'oxio',
 ];
 
 const GENERIC_OR_HOUSING_CATEGORIES = new Set([
@@ -355,14 +384,29 @@ export function detectRecurringBills(
         if (median(spreads) > tolerance) return null;
 
         const catKey = categoryKey(bestCategory);
-        const kind: DetectedRecurringBill['kind'] =
-            hasAnyKeyword(bestCategory, FIXED_KIND_KEYWORDS)
-            || hasAnyKeyword(lastEvent.payee, FIXED_KIND_KEYWORDS)
-            || (typicalAmount >= 500 && (isGenericBankingChannelKey(key) || GENERIC_OR_HOUSING_CATEGORIES.has(catKey)))
+        const explicitSubscriptionCat = catKey === 'abonnement' || catKey === 'abonnements';
+        const kind: DetectedRecurringBill['kind'] = explicitSubscriptionCat
+            ? 'abonnement'
+            : (hasAnyKeyword(bestCategory, FIXED_KIND_KEYWORDS)
+                || hasAnyKeyword(lastEvent.payee, FIXED_KIND_KEYWORDS)
+                || (typicalAmount >= 500 && (isGenericBankingChannelKey(key) || GENERIC_OR_HOUSING_CATEGORIES.has(catKey))))
                 ? 'fixe'
                 : 'abonnement';
 
         const lastDay = new Date(lastUtc).getUTCDate();
+        const recentPayments: BillPaymentEntry[] = [...events]
+            .slice(-6)
+            .reverse()
+            .map((e) => ({
+                date: e.date,
+                amount: Math.round(e.amount * 100) / 100,
+                payee: e.payee,
+            }));
+        const lastAmount = Math.round(lastEvent.amount * 100) / 100;
+        const previousAmount = events.length >= 2
+            ? Math.round(median(events.slice(0, -1).map((e) => e.amount)) * 100) / 100
+            : null;
+
         const baseBill: DetectedRecurringBill = {
             payee: lastEvent.payee,
             averageAmount: Math.round(typicalAmount * 100) / 100,
@@ -379,6 +423,10 @@ export function detectRecurringBills(
             remainingThisMonthAmount: 0,
             nextDueDateIso: null,
             amountTrendPct: null,
+            lastAmount,
+            previousAmount,
+            isOverdueThisMonth: false,
+            recentPayments,
         };
 
         const monthPaidEvents = events.filter((e) => e.date.startsWith(monthPrefix));
@@ -395,6 +443,9 @@ export function detectRecurringBills(
                 .sort();
             nextDueDateIso = candidateDates.find((d) => d >= todayIso) ?? candidateDates[0] ?? null;
         }
+
+        const nextDueUtc = nextDueDateIso ? toUtcDayMs(nextDueDateIso) : null;
+        const isOverdueThisMonth = remainingCount > 0 && nextDueUtc !== null && (refTodayUtc - nextDueUtc) >= 3 * DAY_MS;
 
         let amountTrendPct: number | null = null;
         if (events.length >= 3) {
@@ -415,6 +466,7 @@ export function detectRecurringBills(
             remainingThisMonthAmount: Math.round(remainingCount * typicalAmount * 100) / 100,
             nextDueDateIso,
             amountTrendPct,
+            isOverdueThisMonth,
         };
     };
 
@@ -503,12 +555,191 @@ export function detectRecurringBills(
     return detected.sort((a, b) => (b.yearlyCost / 12) - (a.yearlyCost / 12));
 }
 
-function classifyKindFromItem(item: RecurringItem | DetectedRecurringBill): 'fixe' | 'abonnement' {
+export function classifyRecurringKind(item: RecurringItem | DetectedRecurringBill): 'fixe' | 'abonnement' {
     if ('kind' in item && item.kind) return item.kind;
+    const catKey = categoryKey(item.category ?? '');
+    if (catKey === 'abonnement' || catKey === 'abonnements') return 'abonnement';
     return hasAnyKeyword(item.category ?? '', FIXED_KIND_KEYWORDS)
         || hasAnyKeyword(item.payee ?? '', FIXED_KIND_KEYWORDS)
         ? 'fixe'
         : 'abonnement';
+}
+
+export function inferCadenceFromItem(item: RecurringItem | DetectedRecurringBill): RecurringCadence {
+    if ('cadence' in item && item.cadence) return item.cadence;
+    if (isAnnualSubscription(item)) return 'yearly';
+    const avg = Number(item.averageAmount);
+    const yr = Number(item.yearlyCost);
+    if (Number.isFinite(avg) && Number.isFinite(yr) && avg > 0) {
+        const ratio = yr / avg;
+        if (ratio >= 45) return 'weekly';
+        if (ratio >= 22) return 'biweekly';
+        if (ratio >= 3 && ratio <= 5) return 'quarterly';
+    }
+    return 'monthly';
+}
+
+/** Retourne les derniers paiements réels rapprochés à une charge/abonnement (plus récent en premier). */
+export function findMatchingBillHistory(
+    bill: RecurringItem | DetectedRecurringBill,
+    transactions: readonly Transaction[],
+    maxItems = 6,
+): BillPaymentEntry[] {
+    if ('recentPayments' in bill && Array.isArray(bill.recentPayments) && bill.recentPayments.length > 0) {
+        return bill.recentPayments.slice(0, maxItems);
+    }
+    const targets = new Set<string>();
+    const mainM = merchantKey(bill.payee ?? '');
+    const mainS = subscriptionKey(bill);
+    if (mainM) targets.add(mainM);
+    if (mainS) targets.add(mainS);
+    if (bill.sourceKey) {
+        const srcM = merchantKey(bill.sourceKey);
+        const srcS = bill.sourceKey.trim().toLowerCase();
+        if (srcM) targets.add(srcM);
+        if (srcS) targets.add(srcS);
+    }
+    if (targets.size === 0) return [];
+
+    const avg = Number(bill.averageAmount);
+    const isGeneric = (mainM && isGenericBankingChannelKey(mainM))
+        || Boolean(bill.sourceKey && isGenericBankingChannelKey(merchantKey(bill.sourceKey)));
+
+    return transactions
+        .filter((t) => {
+            if (!Number.isFinite(t.amount) || t.amount >= 0) return false;
+            if (t.isDuplicate || t.isTransfer || isTransferOrVirement(t)) return false;
+            const tm = merchantKey(t.payee ?? '');
+            const ts = subscriptionKey({ payee: t.payee });
+            if (!targets.has(tm) && !targets.has(ts)) return false;
+            if (isGeneric && Number.isFinite(avg) && avg > 0) {
+                return Math.abs(Math.abs(t.amount) - avg) / avg <= 0.35;
+            }
+            return true;
+        })
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, maxItems)
+        .map((t) => ({
+            date: t.date,
+            amount: Math.round(Math.abs(t.amount) * 100) / 100,
+            payee: t.payee || bill.payee,
+        }));
+}
+
+/**
+ * Construit l'échéancier mensuel complet (payé / en retard / cette semaine / à venir)
+ * pour un mois civil donné `(year, month)` à partir des factures actives et des transactions.
+ */
+export function buildMonthlyBillTimeline(
+    bills: readonly (RecurringItem | DetectedRecurringBill)[],
+    transactions: readonly Transaction[],
+    year: number,
+    month: number,
+    refDate: Date = new Date(),
+): MonthlyBillOccurrence[] {
+    const monthPrefix = `${year}-${pad2(month + 1)}`;
+    const todayIso = `${refDate.getFullYear()}-${pad2(refDate.getMonth() + 1)}-${pad2(refDate.getDate())}`;
+    const todayUtc = toUtcDayMs(todayIso)!;
+    const isCurrentMonth = year === refDate.getFullYear() && month === refDate.getMonth();
+    const isPastMonth = year < refDate.getFullYear() || (year === refDate.getFullYear() && month < refDate.getMonth());
+
+    const txInMonth = new Map<string, Array<{ date: string; amount: number }>>();
+    for (const t of transactions) {
+        if (!Number.isFinite(t.amount) || t.amount >= 0) continue;
+        if (t.isDuplicate || t.isTransfer || isTransferOrVirement(t)) continue;
+        if (typeof t.date !== 'string' || !t.date.startsWith(monthPrefix)) continue;
+        const mKey = merchantKey(t.payee ?? '') || subscriptionKey({ payee: t.payee });
+        if (!mKey) continue;
+        const list = txInMonth.get(mKey);
+        const item = { date: t.date, amount: Math.abs(t.amount) };
+        if (list) list.push(item);
+        else txInMonth.set(mKey, [item]);
+    }
+    for (const list of txInMonth.values()) {
+        list.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    const billKeyCounts = new Map<string, number>();
+    for (const bill of bills) {
+        const k = merchantKey(bill.payee ?? '') || subscriptionKey(bill);
+        if (k) billKeyCounts.set(k, (billKeyCounts.get(k) ?? 0) + 1);
+    }
+
+    const out: MonthlyBillOccurrence[] = [];
+
+    for (const bill of bills) {
+        const days = occurrencesInCalendarMonth(bill, year, month);
+        if (days.length === 0) continue;
+
+        const keyCandidates = [
+            merchantKey(bill.payee ?? '') || subscriptionKey(bill),
+            bill.sourceKey ? (merchantKey(bill.sourceKey) || bill.sourceKey.trim().toLowerCase()) : '',
+        ].filter(Boolean);
+
+        const rawMatches: Array<{ date: string; amount: number }> = [];
+        for (const k of new Set(keyCandidates)) {
+            const list = txInMonth.get(k);
+            if (list) rawMatches.push(...list);
+        }
+
+        const mKey = keyCandidates[0] ?? '';
+        const avg = Number.isFinite(bill.averageAmount) ? bill.averageAmount : 0;
+        const hasCollision = Boolean(mKey && (isGenericBankingChannelKey(mKey) || (billKeyCounts.get(mKey) ?? 0) > 1));
+        const matches = (hasCollision && avg > 0
+            ? rawMatches.filter((m) => Math.abs(m.amount - avg) / avg <= 0.35)
+            : rawMatches
+        ).sort((a, b) => a.date.localeCompare(b.date));
+
+        const billKey = recurringBillKey(bill);
+        const kind = classifyRecurringKind(bill);
+        const cadence = inferCadenceFromItem(bill);
+        const trend = 'amountTrendPct' in bill ? bill.amountTrendPct : null;
+
+        days.forEach((day, idx) => {
+            const dueDateIso = `${monthPrefix}-${pad2(day)}`;
+            const dueUtc = toUtcDayMs(dueDateIso) ?? todayUtc;
+            const daysUntilDue = Math.round((dueUtc - todayUtc) / DAY_MS);
+            const matched = matches[idx];
+
+            let status: MonthlyBillOccurrence['status'];
+            let paidAmount: number | null = null;
+            let paidDateIso: string | null = null;
+
+            if (matched) {
+                status = 'paid';
+                paidAmount = Math.round(matched.amount * 100) / 100;
+                paidDateIso = matched.date;
+            } else if (isPastMonth) {
+                status = 'overdue';
+            } else if (isCurrentMonth) {
+                if (daysUntilDue <= -3) status = 'overdue';
+                else if (daysUntilDue <= 7) status = 'upcoming_soon';
+                else status = 'upcoming';
+            } else {
+                status = 'upcoming';
+            }
+
+            out.push({
+                id: `${billKey}:${dueDateIso}:${idx}`,
+                billKey,
+                payee: bill.payee,
+                category: bill.category || 'Autre',
+                kind,
+                cadence,
+                dayOfMonth: day,
+                dueDateIso,
+                expectedAmount: Math.round((avg > 0 ? avg : 0) * 100) / 100,
+                paidAmount,
+                paidDateIso,
+                status,
+                daysUntilDue,
+                amountTrendPct: trend,
+                bill,
+            });
+        });
+    }
+
+    return out.sort((a, b) => (a.dayOfMonth - b.dayOfMonth) || (b.expectedAmount - a.expectedAmount));
 }
 
 /**
@@ -550,11 +781,14 @@ export function computeRecurringBillMonthSummary(
     for (const bill of bills) {
         const yearly = Number(bill.yearlyCost);
         const monthlyEq = Number.isFinite(yearly) ? yearly / 12 : 0;
-        if (classifyKindFromItem(bill) === 'fixe') fixedMonthlyTotal += monthlyEq;
+        if (classifyRecurringKind(bill) === 'fixe') fixedMonthlyTotal += monthlyEq;
         else subscriptionsMonthlyTotal += monthlyEq;
 
         const mKey = merchantKey(bill.payee ?? '') || subscriptionKey(bill);
-        const rawAmounts = mKey ? (amountsByMerchantKey.get(mKey) ?? []) : [];
+        const srcKey = bill.sourceKey ? (merchantKey(bill.sourceKey) || bill.sourceKey.trim().toLowerCase()) : '';
+        const rawAmounts = mKey && (amountsByMerchantKey.get(mKey)?.length ?? 0) > 0
+            ? amountsByMerchantKey.get(mKey)!
+            : (srcKey ? (amountsByMerchantKey.get(srcKey) ?? []) : []);
         const avg = Number.isFinite(bill.averageAmount) ? bill.averageAmount : 0;
         const hasCollision = Boolean(mKey && (isGenericBankingChannelKey(mKey) || (billKeyCounts.get(mKey) ?? 0) > 1));
         const matchingAmounts = hasCollision && avg > 0

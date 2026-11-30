@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { subscriptionKey, isPinned, mergeSubscriptions, addSubscription, removeSubscription, isDismissed, dismissSubscription, restoreSubscription, monthlyEquivalent, totalMonthlyCost, totalYearlyCost, isAnnualSubscription, subscriptionDueLabel } from '../../utils/subscriptions';
+import { subscriptionKey, isPinned, mergeSubscriptions, addSubscription, upsertSubscription, removeSubscription, isDismissed, dismissSubscription, restoreSubscription, monthlyEquivalent, totalMonthlyCost, totalYearlyCost, isAnnualSubscription, subscriptionDueLabel, computeYearlyCost } from '../../utils/subscriptions';
 import type { RecurringItem } from '../../types';
 
 const sub = (payee: string, over: Partial<RecurringItem> = {}): RecurringItem =>
@@ -188,5 +188,18 @@ describe('[SUBS-TAB] marchands écartés', () => {
         const detected = [sub('Netflix'), sub('Amazon')];
         expect(mergeSubscriptions([], detected)).toEqual(mergeSubscriptions([], detected, []));
         expect(mergeSubscriptions([], detected).map(s => s.payee)).toEqual(['Netflix', 'Amazon']);
+    });
+
+    it('renommer une charge détectée via upsertSubscription + sourceKey ne crée aucun doublon au re-scan', () => {
+        const edited = sub('Loyer Appart', { averageAmount: 1600, yearlyCost: computeYearlyCost(1600, 'monthly'), kind: 'fixe', cadence: 'monthly', sourceKey: 'interac loyer' });
+        const pinned = upsertSubscription([], edited, 'interac loyer');
+        const merged = mergeSubscriptions(pinned, [sub('Interac Loyer', { averageAmount: 1600 })]);
+        expect(merged).toHaveLength(1);
+        expect(merged[0].payee).toBe('Loyer Appart');
+        expect(isPinned(pinned, { payee: 'Interac Loyer' })).toBe(true);
+        expect(computeYearlyCost(100, 'weekly')).toBe(5200);
+        expect(computeYearlyCost(100, 'biweekly')).toBe(2600);
+        expect(computeYearlyCost(100, 'quarterly')).toBe(400);
+        expect(computeYearlyCost(100, 'yearly')).toBe(100);
     });
 });

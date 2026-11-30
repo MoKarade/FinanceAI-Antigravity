@@ -60,7 +60,7 @@ test.describe('Parcours quotidiens Desktop (Accueil, Futur, Transactions, Budget
     await expect(page.locator('#main h1').first()).toContainText(/Budget/i);
     await expect(page.locator('#main').getByText(/Santé financière/i).first()).toBeVisible({ timeout: 8_000 });
     await page.getByRole('tab', { name: 'Charges fixes et abonnements', exact: true }).click();
-    await expect(page.locator('#main').getByText('Calendrier des Factures').first()).toBeVisible({ timeout: 8_000 });
+    await expect(page.locator('#main').getByText('Échéancier du mois').first()).toBeVisible({ timeout: 8_000 });
     await assertZeroOverflow(page, 'Budget');
 
     // 5. Espace Planification -> Retraite -> Impôts

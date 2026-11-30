@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
+    buildMonthlyBillTimeline,
+    classifyRecurringKind,
     computeRecurringBillMonthSummary,
     detectRecurringBills,
+    findMatchingBillHistory,
     occurrencesInCalendarMonth,
     recurringBillKey,
 } from '../../services/recurringBills';
@@ -181,5 +184,41 @@ describe('recurringBills — détection précise des charges fixes et abonnement
         expect(rent?.kind).toBe('fixe');
         expect(rent?.cadence).toBe('monthly');
         expect(rent?.paidThisMonth).toBe(true);
+    });
+
+    it('construit l’échéancier du mois (payé / en retard / cette semaine / à venir) et retourne les derniers paiements réels', () => {
+        const refDate = new Date(2026, 10, 15, 12, 0); // 15 nov 2026
+        const txs: Transaction[] = [
+            // Déjà payé le 2 nov
+            tx(1, '2026-10-02', 'NETFLIX.COM', -18, 'Abonnements'),
+            tx(2, '2026-11-02', 'NETFLIX.COM', -20, 'Abonnements'),
+            tx(3, '2026-09-02', 'NETFLIX.COM', -18, 'Abonnements'),
+            // En retard (prélèvement habituel le 5, pas encore payé le 15)
+            tx(4, '2026-09-05', 'HYDRO-QUEBEC', -95, 'Logement'),
+            tx(5, '2026-10-05', 'HYDRO-QUEBEC', -105, 'Logement'),
+            // Dans cette semaine (le 18)
+            tx(6, '2026-09-18', 'ASSURANCE HABITATION', -85, 'Assurances'),
+            tx(7, '2026-10-18', 'ASSURANCE HABITATION', -85, 'Assurances'),
+            // Plus tard ce mois-ci (le 28)
+            tx(8, '2026-09-28', 'BELL INTERNET', -70, 'Logement'),
+            tx(9, '2026-10-28', 'BELL INTERNET', -70, 'Logement'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        const hydro = bills.find((b) => b.payee === 'HYDRO-QUEBEC')!;
+        expect(hydro.isOverdueThisMonth).toBe(true);
+        expect(classifyRecurringKind(hydro)).toBe('fixe');
+        expect(findMatchingBillHistory(hydro, txs)).toHaveLength(2);
+
+        const netflix = bills.find((b) => b.payee === 'NETFLIX.COM')!;
+        expect(netflix.lastAmount).toBe(20);
+        expect(netflix.previousAmount).toBe(18);
+        expect(netflix.recentPayments[0].date).toBe('2026-11-02');
+
+        const timeline = buildMonthlyBillTimeline(bills, txs, 2026, 10, refDate);
+        expect(timeline.find((o) => o.payee === 'NETFLIX.COM')?.status).toBe('paid');
+        expect(timeline.find((o) => o.payee === 'HYDRO-QUEBEC')?.status).toBe('overdue');
+        expect(timeline.find((o) => o.payee === 'ASSURANCE HABITATION')?.status).toBe('upcoming_soon');
+        expect(timeline.find((o) => o.payee === 'BELL INTERNET')?.status).toBe('upcoming');
     });
 });

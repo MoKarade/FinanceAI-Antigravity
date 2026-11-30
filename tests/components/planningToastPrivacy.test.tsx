@@ -73,7 +73,7 @@ describe('[HOOKS-EXHAUSTIVE-DEPS-WARN] le toast des abonnements suit le mode dis
         render(<Planning transactions={TX} />);
         // Anti-vacuité : l'abonnement est bien détecté et lisible AVANT le masquage — sans ça, le
         // reste du test pourrait passer sur un écran vide.
-        expect(screen.getByText('Netflix')).toBeInTheDocument();
+        expect(screen.getAllByText('Netflix').length).toBeGreaterThanOrEqual(1);
 
         act(() => { useFinanceStore.getState().setPrivacyMode(true); });
         // L'écran suit (il n'a jamais eu le défaut) — c'est le contraste qui rendait le bug invisible.
@@ -87,7 +87,7 @@ describe('[HOOKS-EXHAUSTIVE-DEPS-WARN] le toast des abonnements suit le mode dis
 
     it('mode discret activé APRÈS le montage : « Pas un abo » ne dit pas le marchand', () => {
         render(<Planning transactions={TX} />);
-        expect(screen.getByText('Netflix')).toBeInTheDocument();
+        expect(screen.getAllByText('Netflix').length).toBeGreaterThanOrEqual(1);
 
         act(() => { useFinanceStore.getState().setPrivacyMode(true); });
         fireEvent.click(boutonPar(/n'est pas un abonnement/i));
