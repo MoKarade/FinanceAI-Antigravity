@@ -1,22 +1,20 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { logError } from '../services/errorLogger';
-import { messageErreurIa } from '../services/messageErreurIa';
 import { PrivateText } from './ui/PrivateText';
 import { maskPayee } from '../utils/privacyAria';
 import { Transaction, RecurringItem } from '../types';
 import { Card } from './ui/Card';
 import { Icon, type IconName } from './ui/Icon';
 import { PrivateAmount } from './ui/PrivateAmount';
-import { detectSubscriptionsAI } from '../services/gemini';
-import { buildMerchantProfiles, merchantKey } from '../services/transactions/merchantProfile';
-import { detectSubscriptionAlerts, type SubscriptionAlertInput } from '../services/transactions/subscriptionAlerts';
+import { ConfirmModal } from './ui/ConfirmModal';
+import { merchantKey } from '../services/transactions/merchantProfile';
 import {
     buildMonthlyBillTimeline,
     classifyRecurringKind,
     computeRecurringBillMonthSummary,
     detectRecurringBills,
+    findInactivePinnedBills,
     inferCadenceFromItem,
-    occurrencesInCalendarMonth,
+    reconcileRecurringBills,
     recurringBillKey,
     type DetectedRecurringBill,
     type MonthlyBillOccurrence,
@@ -63,9 +61,6 @@ const CADENCE_LABELS: Record<RecurringCadence, string> = {
 const EMPTY_SUBS: RecurringItem[] = [];
 const EMPTY_DISMISSED: string[] = [];
 
-type FilterKind = 'all' | 'fixe' | 'abonnement';
-type TimelineMode = 'list' | 'calendar';
-
 interface PlanningProps {
     transactions: Transaction[];
     apiKey?: string;
@@ -84,7 +79,7 @@ function daysUntilLabel(daysUntilDue: number): string {
     return `Retard ${Math.abs(daysUntilDue)} j`;
 }
 
-export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
+export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
     const todayIso = useTodayIsoLocal();
     const refDate = useMemo(() => {
         const [y, m, d] = todayIso.split('-').map(Number);
@@ -92,13 +87,9 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
     }, [todayIso]);
 
     const [currentDate, setCurrentDate] = useState(() => new Date(refDate.getFullYear(), refDate.getMonth(), 1));
-    const [filterKind, setFilterKind] = useState<FilterKind>('all');
-    const [timelineMode, setTimelineMode] = useState<TimelineMode>('list');
-    const [selectedDay, setSelectedDay] = useState<number | null>(null);
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
     const [showAddPanel, setShowAddPanel] = useState(false);
-    const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [aiSubs, setAiSubs] = useState<RecurringItem[] | null>(null);
+    const [confirmClearAll, setConfirmClearAll] = useState(false);
 
     const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
     const pinnedSubs = useFinanceStore((s) => s.subscriptions) ?? EMPTY_SUBS;
@@ -123,28 +114,18 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
         return map;
     }, [detectedBills]);
 
-    const subscriptionAlerts = useMemo(() => {
-        const spends = transactions
-            .filter((t) => t.amount < 0 && !t.isTransfer && !t.isDuplicate)
-            .map((t) => ({ payee: t.payee, amount: t.amount, date: t.date }));
-        const profiles = buildMerchantProfiles(spends);
-        const byKey = new Map<string, number[]>();
-        for (const s of [...spends].sort((a, b) => a.date.localeCompare(b.date))) {
-            const k = merchantKey(s.payee);
-            if (!k) continue;
-            const list = byKey.get(k);
-            if (list) list.push(Math.abs(s.amount));
-            else byKey.set(k, [Math.abs(s.amount)]);
-        }
-        const inputs: SubscriptionAlertInput[] = [];
-        for (const [key, profile] of profiles) {
-            inputs.push({ profile, amounts: byKey.get(key) ?? [] });
-        }
-        return detectSubscriptionAlerts(inputs, todayIso);
-    }, [transactions, todayIso]);
+    const inactivePinnedBills = useMemo(
+        () => findInactivePinnedBills(pinnedSubs, transactions, refDate),
+        [pinnedSubs, transactions, refDate],
+    );
+
+    const inactiveKeySet = useMemo(
+        () => new Set(inactivePinnedBills.map((b) => recurringBillKey(b) || subscriptionKey(b))),
+        [inactivePinnedBills],
+    );
 
     const activeSubs = useMemo(() => {
-        const merged = mergeSubscriptions(pinnedSubs, aiSubs || detectedBills, dismissedSubs);
+        const merged = mergeSubscriptions(pinnedSubs, detectedBills, dismissedSubs);
         return merged.map((sub) => {
             if ('paidThisMonth' in sub && 'cadence' in sub) {
                 return sub as DetectedRecurringBill;
@@ -171,7 +152,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
             }
             return sub;
         });
-    }, [pinnedSubs, aiSubs, detectedBills, dismissedSubs, detectedByKey]);
+    }, [pinnedSubs, detectedBills, dismissedSubs, detectedByKey]);
 
     const fixedBills = useMemo(
         () => activeSubs.filter((s) => classifyRecurringKind(s) === 'fixe'),
@@ -205,11 +186,6 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
     const fixedSharePct = monthlyIncomeRef > 0 ? Math.round((fixedMonthly / monthlyIncomeRef) * 100) : null;
     const subsSharePct = monthlyIncomeRef > 0 ? Math.round((subsMonthly / monthlyIncomeRef) * 100) : null;
 
-    const topCostlySubs = useMemo(
-        () => [...subscriptionBills].sort((a, b) => b.yearlyCost - a.yearlyCost).slice(0, 2),
-        [subscriptionBills],
-    );
-
     const calendarYear = currentDate.getFullYear();
     const calendarMonth = currentDate.getMonth();
 
@@ -232,33 +208,52 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
         return { overdue, soon, later, paid };
     }, [timelineOccurrences]);
 
-    const calendarDays = useMemo(() => {
-        const firstDay = new Date(calendarYear, calendarMonth, 1);
-        const lastDay = new Date(calendarYear, calendarMonth + 1, 0);
-        const days: Array<Date | null> = [];
-        const startPadding = firstDay.getDay() === 0 ? 6 : firstDay.getDay() - 1;
-        for (let i = 0; i < startPadding; i++) days.push(null);
-        for (let d = 1; d <= lastDay.getDate(); d++) days.push(new Date(calendarYear, calendarMonth, d));
-        return days;
-    }, [calendarYear, calendarMonth]);
-
-    const billsByDay = useMemo(() => {
-        const map = new Map<number, Array<RecurringItem | DetectedRecurringBill>>();
-        for (const sub of activeSubs) {
-            const days = occurrencesInCalendarMonth(sub, calendarYear, calendarMonth);
-            for (const d of days) {
-                const list = map.get(d);
-                if (list) list.push(sub);
-                else map.set(d, [sub]);
-            }
-        }
-        return map;
-    }, [activeSubs, calendarYear, calendarMonth]);
-
     const changeMonth = (delta: number) => {
-        setSelectedDay(null);
         setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
     };
+
+    const handleSearchAndReconcile = useCallback(() => {
+        if (transactions.length === 0) {
+            showToast("Importe d'abord tes transactions pour détecter tes charges réelles.", 'info');
+            return;
+        }
+        const res = reconcileRecurringBills(transactions, pinnedSubs, dismissedSubs, refDate);
+        setAppState({ subscriptions: res.nextPinned });
+        setExpandedKey(null);
+
+        const parts: string[] = [];
+        /* NOMBRE-NON-MONETAIRE : compteurs de réconciliation */
+        if (res.newlyFound.length > 0) parts.push(`${res.newlyFound.length} nouvelle(s) détectée(s)`);
+        /* NOMBRE-NON-MONETAIRE : compteurs de réconciliation */
+        if (res.removedInactive.length > 0) parts.push(`${res.removedInactive.length} ancienne(s) supprimée(s)`);
+        /* NOMBRE-NON-MONETAIRE : compteurs de réconciliation */
+        if (res.updatedCount > 0) parts.push(`${res.updatedCount} mise(s) à jour`);
+
+        if (parts.length > 0) {
+            showToast(`Charges analysées : ${parts.join(', ')}.`, 'success');
+        } else if (res.nextPinned.length > 0) {
+            /* NOMBRE-NON-MONETAIRE : nombre de charges actives */
+            showToast(`Tout est déjà à jour (${res.nextPinned.length} charge(s) active(s)).`, 'info');
+        } else {
+            showToast('Aucune charge récurrente détectée dans tes transactions.', 'info');
+        }
+    }, [transactions, pinnedSubs, dismissedSubs, refDate, setAppState]);
+
+    const handleRemoveInactive = useCallback(() => {
+        if (inactivePinnedBills.length === 0) return;
+        const kept = pinnedSubs.filter((b) => !inactiveKeySet.has(recurringBillKey(b) || subscriptionKey(b)));
+        setAppState({ subscriptions: kept });
+        setExpandedKey(null);
+        /* NOMBRE-NON-MONETAIRE : nombre d'anciennes charges supprimées */
+        showToast(`${inactivePinnedBills.length} ancienne(s) charge(s) supprimée(s).`, 'success');
+    }, [inactivePinnedBills.length, pinnedSubs, inactiveKeySet, setAppState]);
+
+    const handleClearAll = useCallback(() => {
+        setAppState({ subscriptions: [], dismissedSubscriptions: [] });
+        setConfirmClearAll(false);
+        setExpandedKey(null);
+        showToast('Liste nettoyée.', 'info');
+    }, [setAppState]);
 
     const handlePinSub = useCallback((sub: RecurringItem) => {
         if (isPinned(pinnedSubs, sub)) return;
@@ -309,25 +304,6 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
         setAppState({ dismissedSubscriptions: restoreSubscription(dismissedSubs, key) });
     }, [dismissedSubs, setAppState]);
 
-    const handleAiAnalysis = async () => {
-        setIsAnalyzing(true);
-        try {
-            if (!apiKey) {
-                showToast(messageErreurIa(null, { cleAbsente: true }) ?? '', 'info');
-                return;
-            }
-            const results = await detectSubscriptionsAI(transactions, apiKey);
-            if (results.length > 0) setAiSubs(results);
-            else showToast("L'IA n'a rien détecté de plus.", 'info');
-        } catch (e) {
-            logError({ source: 'ai', severity: 'error', message: 'Détection IA des abonnements échouée', error: e });
-            const message = messageErreurIa(e);
-            if (message) showToast(message, 'error');
-        } finally {
-            setIsAnalyzing(false);
-        }
-    };
-
     const focusBillFromTimeline = useCallback((billKey: string) => {
         setExpandedKey(billKey);
         const el = typeof document !== 'undefined' ? document.querySelector(`[data-bill-key="${CSS.escape(billKey)}"]`) : null;
@@ -339,10 +315,6 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
     const paidOccCount = groupedTimeline.paid.length;
     const totalOccCount = timelineOccurrences.length;
     const remainingOccCount = totalOccCount - paidOccCount;
-    const monthTotalPlanned = monthSummary.paidThisMonthTotal + monthSummary.remainingThisMonthTotal;
-    const monthProgressPct = monthTotalPlanned > 0
-        ? Math.min(100, Math.round((monthSummary.paidThisMonthTotal / monthTotalPlanned) * 100))
-        : 0;
 
     const renderBillListSection = (
         sectionTitle: string,
@@ -380,6 +352,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                         const trendPct = detected?.amountTrendPct ?? null;
                         const cadenceLabel = CADENCE_LABELS[inferCadenceFromItem(sub)];
                         const pinned = isPinned(pinnedSubs, sub);
+                        const isInactive = pinned && inactiveKeySet.has(recurringBillKey(sub) || subscriptionKey(sub));
                         const maskedName = maskPayee(sub.payee, isPrivacyMode);
 
                         return (
@@ -389,7 +362,9 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                                 className={`gf-row group rounded-xl border p-3 transition-colors ${
                                     isExpanded
                                         ? 'border-bordure-champ bg-surface-douce'
-                                        : 'border-bordure bg-surface-douce/70 hover:border-bordure-champ'
+                                        : isInactive
+                                            ? 'border-alerte-texte/40 bg-alerte-fond/25'
+                                            : 'border-bordure bg-surface-douce/70 hover:border-bordure-champ'
                                 }`}
                             >
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -407,7 +382,11 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                                                 <PrivateText as="span" className="font-semibold text-ink-50 text-body truncate">
                                                     {sub.payee}
                                                 </PrivateText>
-                                                {detected && (
+                                                {isInactive ? (
+                                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-alerte-texte/40 bg-alerte-fond text-[11px] font-semibold text-alerte-texte">
+                                                        Plus actif
+                                                    </span>
+                                                ) : detected && (
                                                     <span
                                                         className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
                                                             isOverdue
@@ -550,21 +529,26 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
         );
     };
 
-    const selectedDayBills = selectedDay !== null ? (billsByDay.get(selectedDay) ?? []) : [];
-
     return (
         <div className="space-y-4 sm:space-y-5 animate-fade-in pb-16">
-            {/* Synthèse claire : séparation Charges fixes / Abonnements / Payé / Reste + ajout rapide */}
+            <ConfirmModal
+                isOpen={confirmClearAll}
+                onConfirm={handleClearAll}
+                onCancel={() => setConfirmClearAll(false)}
+                title="Tout effacer ?"
+                message="Supprimer toutes les charges enregistrées et réinitialiser les éléments écartés ?"
+                confirmLabel="Tout effacer"
+            />
+
+            {/* En-tête épuré : détection réelle, ajout manuel, nettoyage des inactives */}
             <section aria-labelledby="planning-synthese-titre" className="gf-terminal-card flex flex-col gap-4 bg-surface p-4 sm:p-5 rounded-card border border-bordure">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div>
                         <h2 id="planning-synthese-titre" className="text-[17px] lg:text-[18px] font-semibold text-ink-50">
                             Charges fixes et abonnements
                         </h2>
                         <p className="text-tiny text-ink-400">
-                            {/* NOMBRE-NON-MONETAIRE : nombre d'éléments suivis */}
-                            {activeSubs.length} élément{activeSubs.length > 1 ? 's' : ''} suivi{activeSubs.length > 1 ? 's' : ''}
-                            {' · '}
+                            {/* NOMBRE-NON-MONETAIRE : nombre de charges et abonnements */}
                             {fixedBills.length} fixe{fixedBills.length > 1 ? 's' : ''}
                             {' · '}
                             {subscriptionBills.length} abonnement{subscriptionBills.length > 1 ? 's' : ''}
@@ -573,31 +557,27 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                     <div className="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
+                            onClick={handleSearchAndReconcile}
+                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
+                        >
+                            Chercher mes charges
+                        </button>
+                        <button
+                            type="button"
                             aria-expanded={showAddPanel}
                             onClick={() => setShowAddPanel((v) => !v)}
-                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
+                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
                         >
                             + Ajouter
                         </button>
-                        {(apiKey || aiSubs) && (
-                            !aiSubs ? (
-                                <button
-                                    type="button"
-                                    onClick={handleAiAnalysis}
-                                    disabled={isAnalyzing}
-                                    className="touch-target min-h-11 gf-chip gf-chip-active text-tiny px-3.5 py-1.5 rounded-full font-bold disabled:opacity-50 focus-ring"
-                                >
-                                    {isAnalyzing ? '...' : 'Scan IA'}
-                                </button>
-                            ) : (
-                                <button
-                                    type="button"
-                                    onClick={() => setAiSubs(null)}
-                                    className="touch-target min-h-11 gf-chip text-tiny bg-surface-douce border border-bordure px-3.5 py-1.5 rounded-full text-ink-300 hover:text-ink-50 focus-ring"
-                                >
-                                    Réinitialiser IA
-                                </button>
-                            )
+                        {(pinnedSubs.length > 0 || dismissedSubs.length > 0) && (
+                            <button
+                                type="button"
+                                onClick={() => setConfirmClearAll(true)}
+                                className="touch-target min-h-11 px-3.5 py-2 rounded-full border border-bordure bg-fond hover:bg-erreur-fond text-tiny text-ink-300 hover:text-erreur-texte focus-ring"
+                            >
+                                Tout effacer
+                            </button>
                         )}
                     </div>
                 </div>
@@ -648,16 +628,6 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                         </div>
                     </div>
                 </div>
-
-                {!isPrivacyMode && monthTotalPlanned > 0 && (
-                    <div className="h-2 w-full rounded-full bg-fond border border-bordure overflow-hidden" aria-hidden="true">
-                        <div
-                            className="h-full rounded-full bg-succes-texte transition-all"
-                            // MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode
-                            style={{ width: `${monthProgressPct}%` }}
-                        />
-                    </div>
-                )}
             </section>
 
             {showAddPanel && (
@@ -668,115 +638,60 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                 />
             )}
 
-            {/* Hausses de tarif & pistes d'économies */}
-            {(subscriptionAlerts.length > 0 || subscriptionBills.length > 0) && (
-                <section aria-label="Hausses et pistes d'économies" className="gf-terminal-card rounded-card border border-bordure bg-surface p-4 space-y-2.5">
-                    {subscriptionAlerts.length > 0 && (
-                        <ul className="space-y-2">
-                            {subscriptionAlerts.map((a) => (
-                                <li
-                                    key={`${a.kind}-${a.merchantKey}`}
-                                    className={`rounded-xl border p-2.5 text-meta ${
-                                        a.kind === 'price_rise'
-                                            ? 'border-alerte-texte/35 bg-alerte-fond/60'
-                                            : 'border-bordure bg-surface-douce'
-                                    }`}
-                                >
-                                    <PrivateText className="font-bold text-ink-100 truncate">{a.label}</PrivateText>
-                                    {a.kind === 'price_rise' ? (
-                                        <div className="text-ink-300">
-                                            Tarif en hausse de <PrivateAmount>{formatPercent((a.risePct ?? 0) * 100, 0)}</PrivateAmount> —{' '}
-                                            <PrivateAmount>{formatCAD(a.baselineAmount)}</PrivateAmount> puis{' '}
-                                            <PrivateAmount>{formatCAD(a.latestAmount)}</PrivateAmount>{' '}
-                                            (<PrivateAmount>{formatCAD(a.yearlyCostAtLatest)}</PrivateAmount>/an).
-                                        </div>
-                                    ) : (
-                                        <div className="text-ink-300">
-                                            {/* NOMBRE-NON-MONETAIRE : jours sans débit */}
-                                            Plus débité depuis {a.daysSinceLast} jours — annulé ou en retard ?{' '}
-                                            (<PrivateAmount>{formatCAD(a.yearlyCostAtLatest)}</PrivateAmount>/an)
-                                        </div>
-                                    )}
-                                </li>
+            {/* Alerte ciblée quand d'anciennes charges enregistrées ne passent plus dans les transactions */}
+            {inactivePinnedBills.length > 0 && (
+                <section aria-label="Charges qui n'ont plus lieu" className="gf-terminal-card rounded-card border border-alerte-texte/40 bg-alerte-fond/40 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                        <h3 className="text-body font-semibold text-alerte-texte">
+                            {/* NOMBRE-NON-MONETAIRE : nombre d'anciennes charges inactives */}
+                            {inactivePinnedBills.length} ancienne{inactivePinnedBills.length > 1 ? 's' : ''} charge{inactivePinnedBills.length > 1 ? 's' : ''} qui n&apos;{inactivePinnedBills.length > 1 ? 'ont' : 'a'} plus lieu
+                        </h3>
+                        <p className="text-tiny text-ink-300">
+                            {inactivePinnedBills.map((b, i) => (
+                                <React.Fragment key={stableBillId(b)}>
+                                    {i > 0 ? ', ' : ''}
+                                    <PrivateText as="span" className="font-medium text-ink-100">{b.payee}</PrivateText>
+                                </React.Fragment>
                             ))}
-                        </ul>
-                    )}
-                    {subscriptionBills.length > 0 && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-meta text-ink-300">
-                            <span>
-                                Économie potentielle : couper les abonnements libérerait{' '}
-                                <PrivateAmount className="font-mono font-bold text-ink-50">{formatCAD(subsYearly)}</PrivateAmount>/an
-                            </span>
-                            {subscriptionBills.length >= 2 && topCostlySubs.length > 0 && (
-                                <span className="text-tiny text-ink-400">
-                                    Plus coûteux :{' '}
-                                    {topCostlySubs.map((s, idx) => (
-                                        <React.Fragment key={stableBillId(s)}>
-                                            {idx > 0 ? ', ' : ''}
-                                            <PrivateText as="span" className="text-ink-200 font-medium">{s.payee}</PrivateText>
-                                            {' ('}<PrivateAmount>{formatCAD(s.yearlyCost)}</PrivateAmount>/an)
-                                        </React.Fragment>
-                                    ))}
-                                </span>
-                            )}
-                        </div>
-                    )}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleRemoveInactive}
+                        className="touch-target min-h-11 px-4 py-2 rounded-full border border-alerte-texte/40 bg-surface text-tiny font-bold text-alerte-texte hover:bg-fond focus-ring shrink-0"
+                    >
+                        {/* NOMBRE-NON-MONETAIRE : nombre d'anciennes charges à retirer */}
+                        Supprimer les inactives ({inactivePinnedBills.length})
+                    </button>
                 </section>
             )}
 
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_400px] items-start">
-                {/* Colonne gauche : Charges fixes essentielles + Abonnements */}
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px] items-start">
                 <div className="space-y-4 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filtrer par type">
-                        {(
-                            [
-                                { id: 'all', label: `Tous (${activeSubs.length})` },
-                                { id: 'fixe', label: `Charges fixes (${fixedBills.length})` },
-                                { id: 'abonnement', label: `Abonnements (${subscriptionBills.length})` },
-                            ] as const
-                        ).map((tab) => (
-                            <button
-                                key={tab.id}
-                                type="button"
-                                aria-pressed={filterKind === tab.id}
-                                onClick={() => setFilterKind(tab.id)}
-                                className={`touch-target min-h-11 px-3.5 py-1.5 rounded-xl border text-tiny font-semibold transition-colors focus-ring ${
-                                    filterKind === tab.id
-                                        ? 'border-bordure-champ bg-surface-douce text-ink-50'
-                                        : 'border-bordure bg-fond text-ink-300 hover:bg-surface-douce'
-                                }`}
-                            >
-                                {tab.label}
-                            </button>
-                        ))}
-                    </div>
-
                     {activeSubs.length === 0 ? (
                         <Card className="gf-terminal-card" title="Liste des charges et abonnements">
                             <p className="text-meta text-ink-400 py-8 text-center">
-                                Aucune charge fixe ni abonnement détecté pour l&apos;instant. Importe tes relevés ou clique sur « + Ajouter ».
+                                Aucune charge fixe ni abonnement détecté pour l&apos;instant. Clique sur « Chercher mes charges » ou « + Ajouter ».
                             </p>
                         </Card>
                     ) : (
                         <>
-                            {(filterKind === 'all' || filterKind === 'fixe') &&
-                                renderBillListSection(
-                                    'Charges fixes essentielles',
-                                    'gf-alloc-celi',
-                                    fixedBills,
-                                    fixedMonthly,
-                                    fixedYearly,
-                                    'Aucune charge fixe essentielle suivie.',
-                                )}
-                            {(filterKind === 'all' || filterKind === 'abonnement') &&
-                                renderBillListSection(
-                                    'Abonnements',
-                                    'gf-alloc-immo',
-                                    subscriptionBills,
-                                    subsMonthly,
-                                    subsYearly,
-                                    'Aucun abonnement suivi.',
-                                )}
+                            {renderBillListSection(
+                                'Charges fixes essentielles',
+                                'gf-alloc-celi',
+                                fixedBills,
+                                fixedMonthly,
+                                fixedYearly,
+                                'Aucune charge fixe essentielle suivie.',
+                            )}
+                            {renderBillListSection(
+                                'Abonnements',
+                                'gf-alloc-immo',
+                                subscriptionBills,
+                                subsMonthly,
+                                subsYearly,
+                                'Aucun abonnement suivi.',
+                            )}
                         </>
                     )}
 
@@ -805,40 +720,9 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                     )}
                 </div>
 
-                {/* Colonne droite : Échéancier du mois (Liste chronologique + Calendrier compact en option) */}
+                {/* Échéancier chronologique du mois (simple et direct) */}
                 <div className="space-y-4 min-w-0">
-                    <Card
-                        className="gf-terminal-card"
-                        title="Échéancier du mois"
-                        action={
-                            <div className="flex items-center gap-1" role="group" aria-label="Mode d'affichage de l'échéancier">
-                                <button
-                                    type="button"
-                                    aria-pressed={timelineMode === 'list'}
-                                    onClick={() => setTimelineMode('list')}
-                                    className={`touch-target min-h-11 px-3 py-1.5 rounded-xl border text-tiny font-semibold focus-ring ${
-                                        timelineMode === 'list'
-                                            ? 'border-bordure-champ bg-surface-douce text-ink-50'
-                                            : 'border-bordure bg-fond text-ink-400 hover:text-ink-200'
-                                    }`}
-                                >
-                                    Liste
-                                </button>
-                                <button
-                                    type="button"
-                                    aria-pressed={timelineMode === 'calendar'}
-                                    onClick={() => setTimelineMode('calendar')}
-                                    className={`touch-target min-h-11 px-3 py-1.5 rounded-xl border text-tiny font-semibold focus-ring ${
-                                        timelineMode === 'calendar'
-                                            ? 'border-bordure-champ bg-surface-douce text-ink-50'
-                                            : 'border-bordure bg-fond text-ink-400 hover:text-ink-200'
-                                    }`}
-                                >
-                                    Calendrier
-                                </button>
-                            </div>
-                        }
-                    >
+                    <Card className="gf-terminal-card" title="Échéancier du mois">
                         <div className="flex justify-between items-center mb-4 bg-surface-douce border border-bordure p-1.5 rounded-xl">
                             <button
                                 type="button"
@@ -861,104 +745,35 @@ export const Planning: React.FC<PlanningProps> = ({ transactions, apiKey }) => {
                             </button>
                         </div>
 
-                        {timelineMode === 'list' ? (
-                            timelineOccurrences.length === 0 ? (
-                                <p className="text-meta text-ink-400 py-6 text-center">
-                                    Aucune échéance prévue pour ce mois.
-                                </p>
-                            ) : (
-                                <div className="space-y-4">
-                                    {renderTimelineGroup(
-                                        'En retard',
-                                        groupedTimeline.overdue,
-                                        'border-erreur-texte/35 bg-erreur-fond/50 hover:border-erreur-texte/60',
-                                        (occ) => daysUntilLabel(occ.daysUntilDue),
-                                    )}
-                                    {renderTimelineGroup(
-                                        'Cette semaine',
-                                        groupedTimeline.soon,
-                                        'border-alerte-texte/35 bg-alerte-fond/40 hover:border-bordure-champ',
-                                        (occ) => daysUntilLabel(occ.daysUntilDue),
-                                    )}
-                                    {renderTimelineGroup(
-                                        'À venir ce mois-ci',
-                                        groupedTimeline.later,
-                                        'border-bordure bg-surface-douce/70 hover:border-bordure-champ',
-                                        () => 'Prévu',
-                                    )}
-                                    {renderTimelineGroup(
-                                        'Déjà payé',
-                                        groupedTimeline.paid,
-                                        'border-succes-texte/25 bg-succes-fond/30 hover:border-bordure-champ',
-                                        () => 'Payé',
-                                    )}
-                                </div>
-                            )
+                        {timelineOccurrences.length === 0 ? (
+                            <p className="text-meta text-ink-400 py-6 text-center">
+                                Aucune échéance prévue pour ce mois.
+                            </p>
                         ) : (
-                            <div className="space-y-3">
-                                <div className="grid grid-cols-7 gap-1">
-                                    {([['lundi', 'L'], ['mardi', 'M'], ['mercredi', 'M'], ['jeudi', 'J'], ['vendredi', 'V'], ['samedi', 'S'], ['dimanche', 'D']] as const)
-                                        .map(([jour, lettre]) => (
-                                            <div key={jour} className="text-center text-ink-400 text-tiny font-bold uppercase pb-1">
-                                                {lettre}
-                                            </div>
-                                        ))}
-                                    {calendarDays.map((date, idx) => {
-                                        if (!date) return <div key={`empty-${idx}`} />;
-                                        const day = date.getDate();
-                                        const isToday = refDate.toDateString() === date.toDateString();
-                                        const bills = billsByDay.get(day) ?? [];
-                                        const hasBills = bills.length > 0;
-                                        const isSelected = selectedDay === day;
-                                        const dailyTotal = bills.reduce((s, b) => s + b.averageAmount, 0);
-                                        return (
-                                            <button
-                                                key={`day-${day}`}
-                                                type="button"
-                                                disabled={!hasBills}
-                                                aria-pressed={hasBills ? isSelected : undefined}
-                                                /* NOMBRE-NON-MONETAIRE : numéro du jour */
-                                                aria-label={hasBills ? `Jour ${day} — ${bills.length} facture(s)` : `Jour ${day}`}
-                                                onClick={() => setSelectedDay(isSelected ? null : day)}
-                                                className={`touch-target min-h-11 rounded-lg border flex flex-col items-center justify-center py-1 transition-colors focus-ring ${
-                                                    isSelected
-                                                        ? 'border-bordure-champ bg-surface-douce'
-                                                        : isToday
-                                                            ? 'border-bordure-champ bg-surface-douce/60'
-                                                            : hasBills
-                                                                ? 'border-erreur-texte/35 bg-erreur-fond/40 hover:border-bordure-champ'
-                                                                : 'bg-fond/60 border-bordure'
-                                                }`}
-                                            >
-                                                {/* NOMBRE-NON-MONETAIRE : numéro du jour dans le calendrier */}
-                                                <span className={`text-meta font-bold ${isToday ? 'text-ink-50' : 'text-ink-400'}`}>{day}</span>
-                                                {hasBills && (
-                                                    <div className="mt-0.5 text-center">
-                                                        <div className="text-[10px] font-mono font-bold text-ink-50 leading-none tabular-nums">
-                                                            <PrivateAmount>{formatCAD(dailyTotal)}</PrivateAmount>
-                                                        </div>
-                                                    </div>
-                                                )}
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-
-                                {selectedDay !== null && selectedDayBills.length > 0 && (
-                                    <div className="rounded-xl border border-bordure bg-fond/70 p-3 space-y-1.5">
-                                        <div className="text-tiny font-semibold text-ink-200">
-                                            {/* NOMBRE-NON-MONETAIRE : jour sélectionné */}
-                                            Échéances du {selectedDay}
-                                        </div>
-                                        {selectedDayBills.map((b, bi) => (
-                                            <div key={`${stableBillId(b)}-${bi}`} className="flex items-center justify-between gap-2 text-meta">
-                                                <PrivateText as="span" className="text-ink-100 truncate">{b.payee}</PrivateText>
-                                                <PrivateAmount className="font-mono font-semibold text-ink-50 shrink-0">
-                                                    {formatCAD(b.averageAmount)}
-                                                </PrivateAmount>
-                                            </div>
-                                        ))}
-                                    </div>
+                            <div className="space-y-4">
+                                {renderTimelineGroup(
+                                    'En retard',
+                                    groupedTimeline.overdue,
+                                    'border-erreur-texte/35 bg-erreur-fond/50 hover:border-erreur-texte/60',
+                                    (occ) => daysUntilLabel(occ.daysUntilDue),
+                                )}
+                                {renderTimelineGroup(
+                                    'Cette semaine',
+                                    groupedTimeline.soon,
+                                    'border-alerte-texte/35 bg-alerte-fond/40 hover:border-bordure-champ',
+                                    (occ) => daysUntilLabel(occ.daysUntilDue),
+                                )}
+                                {renderTimelineGroup(
+                                    'À venir ce mois-ci',
+                                    groupedTimeline.later,
+                                    'border-bordure bg-surface-douce/70 hover:border-bordure-champ',
+                                    () => 'Prévu',
+                                )}
+                                {renderTimelineGroup(
+                                    'Déjà payé',
+                                    groupedTimeline.paid,
+                                    'border-succes-texte/25 bg-succes-fond/30 hover:border-bordure-champ',
+                                    () => 'Payé',
                                 )}
                             </div>
                         )}

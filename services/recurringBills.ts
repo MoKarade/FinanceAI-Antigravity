@@ -9,7 +9,7 @@
 
 import type { RecurringItem, Transaction } from '../types';
 import { isTransferOrVirement } from '../utils/spendRules';
-import { isAnnualSubscription, subscriptionKey } from '../utils/subscriptions';
+import { isAnnualSubscription, isDismissed, subscriptionKey } from '../utils/subscriptions';
 import { categoryKey } from './import/categoryRules';
 import { isGenericBankingChannelKey, merchantKey } from './transactions/merchantProfile';
 
@@ -69,7 +69,6 @@ const EXCLUDED_VARIABLE_CATEGORIES = new Set([
     'restaurants',
     'restaurant',
     'voyages',
-    'magasinage',
     'transfert',
     'virement',
     'virements',
@@ -175,10 +174,27 @@ function cadenceParams(cadence: RecurringCadence): { yearlyMultiplier: number; m
 function inferCadence(medianGapDays: number, count: number): RecurringCadence | null {
     if (medianGapDays >= 5 && medianGapDays <= 9 && count >= 3) return 'weekly';
     if (medianGapDays >= 11 && medianGapDays <= 16 && count >= 3) return 'biweekly';
-    if (medianGapDays >= 24 && medianGapDays <= 37 && count >= 2) return 'monthly';
+    if (medianGapDays >= 23 && medianGapDays <= 38 && count >= 2) return 'monthly';
     if (medianGapDays >= 78 && medianGapDays <= 105 && count >= 2) return 'quarterly';
     if (medianGapDays >= 340 && medianGapDays <= 390 && count >= 2) return 'yearly';
     return null;
+}
+
+function intervalWindowForCadence(cadence: RecurringCadence): [number, number] {
+    switch (cadence) {
+        case 'weekly': return [4, 10];
+        case 'biweekly': return [10, 18];
+        case 'monthly': return [21, 42];
+        case 'quarterly': return [70, 115];
+        case 'yearly': return [330, 400];
+    }
+}
+
+function areGapsRegularForCadence(gaps: readonly number[], cadence: RecurringCadence): boolean {
+    if (gaps.length === 0) return false;
+    const [minGap, maxGap] = intervalWindowForCadence(cadence);
+    const regularCount = gaps.filter((g) => g >= minGap && g <= maxGap).length;
+    return regularCount / gaps.length >= 0.6;
 }
 
 function steppedDaysInMonth(anchorIso: string, stepDays: number, year: number, month: number): number[] {
@@ -362,6 +378,8 @@ export function detectRecurringBills(
         const medGap = median(gaps);
         const cadence = inferCadence(medGap, events.length);
         if (!cadence) return null;
+        if (!areGapsRegularForCadence(gaps, cadence)) return null;
+        if (cadence === 'monthly' && new Set(events.map((e) => e.date.slice(0, 7))).size < 2) return null;
 
         const params = cadenceParams(cadence);
         const lastEvent = events[events.length - 1];
@@ -372,16 +390,36 @@ export function detectRecurringBills(
         if (daysSinceLast > params.maxAgeDays) return null;
 
         const amounts = events.map((e) => e.amount);
-        const typicalAmount = median(amounts);
-        if (!Number.isFinite(typicalAmount) || typicalAmount <= 0) return null;
+        const fullMed = median(amounts);
+        if (!Number.isFinite(fullMed) || fullMed <= 0) return null;
 
         const bestCategory = inferBestCategory(events);
         const isUtilityOrFixed =
             hasAnyKeyword(bestCategory, UTILITY_OR_FIXED_KEYWORDS)
             || hasAnyKeyword(lastEvent.payee, UTILITY_OR_FIXED_KEYWORDS);
         const tolerance = isUtilityOrFixed ? 0.35 : 0.15;
-        const spreads = amounts.map((a) => Math.abs(a - typicalAmount) / typicalAmount);
-        if (median(spreads) > tolerance) return null;
+
+        let typicalAmount = fullMed;
+        let stepChangeTrendPct: number | null = null;
+        let stepChanged = false;
+        if (events.length >= 3) {
+            const last2 = amounts.slice(-2);
+            const recentMed = median(last2);
+            const coherentLast2 = recentMed > 0 && Math.max(...last2.map((a) => Math.abs(a - recentMed) / recentMed)) <= 0.08;
+            if (coherentLast2 && Math.abs(recentMed - fullMed) / fullMed > 0.08) {
+                typicalAmount = recentMed;
+                stepChanged = true;
+                const priorMed = median(amounts.slice(0, -2));
+                if (priorMed > 0) {
+                    stepChangeTrendPct = Math.round(((recentMed - priorMed) / priorMed) * 100);
+                }
+            }
+        }
+
+        if (!stepChanged) {
+            const spreads = amounts.map((a) => Math.abs(a - typicalAmount) / typicalAmount);
+            if (median(spreads) > tolerance) return null;
+        }
 
         const catKey = categoryKey(bestCategory);
         const explicitSubscriptionCat = catKey === 'abonnement' || catKey === 'abonnements';
@@ -447,8 +485,8 @@ export function detectRecurringBills(
         const nextDueUtc = nextDueDateIso ? toUtcDayMs(nextDueDateIso) : null;
         const isOverdueThisMonth = remainingCount > 0 && nextDueUtc !== null && (refTodayUtc - nextDueUtc) >= 3 * DAY_MS;
 
-        let amountTrendPct: number | null = null;
-        if (events.length >= 3) {
+        let amountTrendPct: number | null = stepChangeTrendPct;
+        if (amountTrendPct === null && events.length >= 3) {
             const prevMed = median(events.slice(0, -1).map((e) => e.amount));
             if (prevMed > 0) {
                 const rel = (lastEvent.amount - prevMed) / prevMed;
@@ -517,34 +555,30 @@ export function detectRecurringBills(
 
     // Passe 2 inter-libellés : repère une charge fixe (ex. loyer 1 600 $/mois) dont le libellé
     // change d'un import CSV à Fintable en regroupant les montants quasi-identiques (±2 %).
-    const PASS2_ELIGIBLE_CATEGORIES = new Set([
-        'logement',
-        'assurances',
-        'assurance',
-        'abonnements',
-        'abonnement',
-        'autre',
-        'non categorise',
-        'uncategorized',
-        'inconnu',
-        'unknown',
-        '',
-    ]);
+    const PASS2_EXPLICIT_CATS = new Set(['logement', 'assurances', 'assurance', 'abonnements', 'abonnement']);
     const remainingForPass2 = allRaw.filter(
         (e) => e.amount >= 150 && !e.rawIndices.every((ri) => coveredRawIndices.has(ri)),
     );
     for (const cluster of clusterEventsByAmount(remainingForPass2, 0.02)) {
         const distinctMonths = new Set(cluster.map((e) => e.date.slice(0, 7))).size;
-        if (distinctMonths < 2 && cluster.length < 3) continue;
+        if (distinctMonths < 2) continue;
 
         const nonEmptyCats = new Set(cluster.map((e) => categoryKey(e.category)).filter((k) => k !== ''));
-        const sameCategory = nonEmptyCats.size === 1;
-        const hasGenericOrEligible = cluster.some(
-            (e) => isGenericBankingChannelKey(e.mKey) || PASS2_ELIGIBLE_CATEGORIES.has(categoryKey(e.category)),
-        );
-        if (!sameCategory && !hasGenericOrEligible) continue;
-
+        const sameExplicitCat = nonEmptyCats.size === 1 && PASS2_EXPLICIT_CATS.has([...nonEmptyCats][0]);
         const latest = cluster[cluster.length - 1];
+        const days = cluster.map((e) => Number(e.date.slice(8, 10))).filter((d) => Number.isFinite(d) && d > 0);
+        const anchorDay = days[days.length - 1] ?? 1;
+        const coherentDaySpread = median(days.map((d) => {
+            const diff = Math.abs(d - anchorDay);
+            return Math.min(diff, 31 - diff);
+        }));
+        const hasGenericHighChannel = latest.amount >= 200
+            && cluster.some((e) => isGenericBankingChannelKey(e.mKey))
+            && coherentDaySpread <= 6;
+        const isHighFixedHousing = latest.amount >= 500 && coherentDaySpread <= 6;
+
+        if (!sameExplicitCat && !hasGenericHighChannel && !isHighFixedHousing) continue;
+
         const bill = evaluateEvents(latest.mKey, cluster);
         if (bill) {
             detected.push(bill);
@@ -816,5 +850,164 @@ export function computeRecurringBillMonthSummary(
         remainingThisMonthTotal: Math.round(remainingThisMonthTotal),
         fixedMonthlyTotal: Math.round(fixedMonthlyTotal),
         subscriptionsMonthlyTotal: Math.round(subscriptionsMonthlyTotal),
+    };
+}
+
+export interface ReconcileRecurringResult {
+    activeDetected: DetectedRecurringBill[];
+    nextPinned: RecurringItem[];
+    removedInactive: RecurringItem[];
+    newlyFound: DetectedRecurringBill[];
+    updatedCount: number;
+}
+
+function matchPinnedToDetected(
+    item: RecurringItem,
+    detected: readonly DetectedRecurringBill[],
+): DetectedRecurringBill | undefined {
+    const rbKey = recurringBillKey(item);
+    const subK = subscriptionKey(item);
+    const srcRaw = (item.sourceKey ?? '').trim().toLowerCase();
+    const mKey = merchantKey(item.payee ?? '');
+    const srcMKey = item.sourceKey ? merchantKey(item.sourceKey) : '';
+    const isGeneric = isGenericBankingChannelKey(mKey) || (srcMKey !== '' && isGenericBankingChannelKey(srcMKey));
+
+    return detected.find((d) => {
+        if (recurringBillKey(d) === rbKey || subscriptionKey(d) === subK) return true;
+        if (srcRaw && (subscriptionKey(d) === srcRaw || recurringBillKey(d) === srcRaw)) return true;
+        if (!isGeneric) {
+            const dm = merchantKey(d.payee ?? '');
+            if (mKey && dm === mKey) return true;
+            if (srcMKey && dm === srcMKey) return true;
+        }
+        return false;
+    });
+}
+
+function toPersistedRecurringItem(b: DetectedRecurringBill): RecurringItem {
+    return {
+        payee: b.payee,
+        averageAmount: b.averageAmount,
+        dayOfMonth: b.dayOfMonth,
+        category: b.category,
+        lastDate: b.lastDate,
+        yearlyCost: b.yearlyCost,
+        kind: b.kind,
+        cadence: b.cadence,
+    };
+}
+
+/**
+ * Identifie les charges enregistrées dans `pinnedSubs` qui n'apparaissent plus dans les
+ * transactions récentes (au-delà de la fenêtre attendue pour leur cadence).
+ */
+export function findInactivePinnedBills(
+    pinnedSubs: readonly RecurringItem[],
+    transactions: readonly Transaction[],
+    refDate: Date = new Date(),
+): RecurringItem[] {
+    if (pinnedSubs.length === 0 || transactions.length === 0) return [];
+    const refUtc = Date.UTC(refDate.getFullYear(), refDate.getMonth(), refDate.getDate());
+    const activeDetected = detectRecurringBills(transactions, refDate);
+    const inactive: RecurringItem[] = [];
+
+    for (const item of pinnedSubs) {
+        if (matchPinnedToDetected(item, activeDetected)) continue;
+
+        const cadence = inferCadenceFromItem(item);
+        const maxAge = cadenceParams(cadence).maxAgeDays;
+        const latest = findMatchingBillHistory(item, transactions, 1)[0];
+        if (latest) {
+            const txUtc = toUtcDayMs(latest.date);
+            if (txUtc !== null && Math.round((refUtc - txUtc) / DAY_MS) <= maxAge) {
+                continue;
+            }
+        }
+
+        if (item.manual) {
+            const lastUtc = toUtcDayMs(item.lastDate ?? '');
+            if (lastUtc !== null && Math.round((refUtc - lastUtc) / DAY_MS) <= 35) {
+                continue;
+            }
+        }
+
+        inactive.push(item);
+    }
+
+    return inactive;
+}
+
+/**
+ * Réconcilie la liste enregistrée (`pinnedSubs`) avec les vraies transactions :
+ *   - supprime les charges devenues inactives ;
+ *   - actualise les montants/dates réels des charges actives ;
+ *   - ajoute les nouvelles charges fixes et abonnements détectés (hors écartés).
+ */
+export function reconcileRecurringBills(
+    transactions: readonly Transaction[],
+    pinnedSubs: readonly RecurringItem[],
+    dismissedSubs: readonly string[] = [],
+    refDate: Date = new Date(),
+): ReconcileRecurringResult {
+    const activeDetected = detectRecurringBills(transactions, refDate);
+    const inactive = findInactivePinnedBills(pinnedSubs, transactions, refDate);
+    const inactiveSet = new Set(inactive.map((i) => recurringBillKey(i) || subscriptionKey(i)));
+
+    const kept: RecurringItem[] = [];
+    let updatedCount = 0;
+
+    for (const item of pinnedSubs) {
+        const k = recurringBillKey(item) || subscriptionKey(item);
+        if (inactiveSet.has(k)) continue;
+
+        const match = matchPinnedToDetected(item, activeDetected);
+        if (!match) {
+            kept.push(item);
+            continue;
+        }
+
+        const nextCadence = match.cadence;
+        const changed =
+            Math.abs((item.averageAmount ?? 0) - match.averageAmount) >= 0.01
+            || item.dayOfMonth !== match.dayOfMonth
+            || item.cadence !== nextCadence
+            || Math.abs((item.yearlyCost ?? 0) - match.yearlyCost) >= 0.01;
+
+        if (changed) updatedCount++;
+        kept.push({
+            ...item,
+            averageAmount: match.averageAmount,
+            dayOfMonth: match.dayOfMonth,
+            lastDate: match.lastDate,
+            yearlyCost: match.yearlyCost,
+            cadence: nextCadence,
+            kind: item.kind ?? match.kind,
+        });
+    }
+
+    const newlyFound: DetectedRecurringBill[] = [];
+    for (const bill of activeDetected) {
+        const billRbKey = recurringBillKey(bill);
+        const billSubKey = subscriptionKey(bill);
+        if (isDismissed(dismissedSubs, bill) || dismissedSubs.includes(billRbKey)) continue;
+        if (matchPinnedToDetected(bill, kept as DetectedRecurringBill[])
+            || kept.some((p) => {
+                const prb = recurringBillKey(p);
+                const psub = subscriptionKey(p);
+                const psrc = (p.sourceKey ?? '').trim().toLowerCase();
+                return prb === billRbKey || psub === billSubKey || (psrc !== '' && (psrc === billSubKey || psrc === billRbKey));
+            })) {
+            continue;
+        }
+        newlyFound.push(bill);
+        kept.push(toPersistedRecurringItem(bill));
+    }
+
+    return {
+        activeDetected,
+        nextPinned: kept,
+        removedInactive: inactive,
+        newlyFound,
+        updatedCount,
     };
 }

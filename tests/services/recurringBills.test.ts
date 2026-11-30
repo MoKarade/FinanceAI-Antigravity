@@ -4,11 +4,13 @@ import {
     classifyRecurringKind,
     computeRecurringBillMonthSummary,
     detectRecurringBills,
+    findInactivePinnedBills,
     findMatchingBillHistory,
     occurrencesInCalendarMonth,
+    reconcileRecurringBills,
     recurringBillKey,
 } from '../../services/recurringBills';
-import type { Transaction } from '../../types';
+import type { RecurringItem, Transaction } from '../../types';
 
 const tx = (
     id: number,
@@ -220,5 +222,59 @@ describe('recurringBills — détection précise des charges fixes et abonnement
         expect(timeline.find((o) => o.payee === 'HYDRO-QUEBEC')?.status).toBe('overdue');
         expect(timeline.find((o) => o.payee === 'ASSURANCE HABITATION')?.status).toBe('upcoming_soon');
         expect(timeline.find((o) => o.payee === 'BELL INTERNET')?.status).toBe('upcoming');
+    });
+
+    it('rejette les achats sporadiques irréguliers et détecte le prix actuel après un changement de palier', () => {
+        const refDate = new Date(2026, 10, 20, 12, 0);
+        const txs: Transaction[] = [
+            // Sporadique : intervalles 5 j puis 55 j (médiane 30 j mais < 60 % dans la fenêtre mensuelle)
+            tx(1, '2026-09-10', 'BOUTIQUE RANDOM', -45, 'Loisirs'),
+            tx(2, '2026-09-15', 'BOUTIQUE RANDOM', -45, 'Loisirs'),
+            tx(3, '2026-11-09', 'BOUTIQUE RANDOM', -45, 'Loisirs'),
+            // Loyer passé de 1 350 $ à 1 600 $ sur les 2 derniers mois
+            tx(4, '2026-06-01', 'LOYER APPART', -1350, 'Logement'),
+            tx(5, '2026-07-01', 'LOYER APPART', -1350, 'Logement'),
+            tx(6, '2026-08-01', 'LOYER APPART', -1350, 'Logement'),
+            tx(7, '2026-09-01', 'LOYER APPART', -1350, 'Logement'),
+            tx(8, '2026-10-01', 'LOYER APPART', -1600, 'Logement'),
+            tx(9, '2026-11-01', 'LOYER APPART', -1600, 'Logement'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        expect(bills.find((b) => b.payee === 'BOUTIQUE RANDOM')).toBeUndefined();
+        const loyer = bills.find((b) => b.payee === 'LOYER APPART');
+        expect(loyer).toBeDefined();
+        expect(loyer?.averageAmount).toBe(1600);
+        expect(loyer?.yearlyCost).toBe(19200);
+        expect(loyer?.amountTrendPct).toBe(19);
+    });
+
+    it('findInactivePinnedBills et reconcileRecurringBills suppriment les anciennes charges et détectent les nouvelles', () => {
+        const refDate = new Date(2026, 10, 20, 12, 0);
+        const txs: Transaction[] = [
+            tx(1, '2026-10-05', 'SPOTIFY', -14, 'Abonnements'),
+            tx(2, '2026-11-05', 'SPOTIFY', -14, 'Abonnements'),
+            tx(3, '2026-10-01', 'LOYER', -1600, 'Logement'),
+            tx(4, '2026-11-01', 'LOYER', -1600, 'Logement'),
+        ];
+        const pinned: RecurringItem[] = [
+            // Ancien gym arrêté depuis juillet
+            { payee: 'ANCIEN GYM', averageAmount: 55, dayOfMonth: 12, category: 'Santé', lastDate: '2026-07-12', yearlyCost: 660, kind: 'abonnement', cadence: 'monthly' },
+            // Spotify déjà épinglé mais ancien tarif 11 $
+            { payee: 'SPOTIFY', averageAmount: 11, dayOfMonth: 5, category: 'Abonnements', lastDate: '2026-09-05', yearlyCost: 132, kind: 'abonnement', cadence: 'monthly' },
+            // Charge manuelle créée il y a 5 jours
+            { payee: 'ASSURANCE NEUVE', averageAmount: 90, dayOfMonth: 25, category: 'Assurances', lastDate: '2026-11-15', yearlyCost: 1080, kind: 'fixe', cadence: 'monthly', manual: true },
+        ];
+
+        const inactive = findInactivePinnedBills(pinned, txs, refDate);
+        expect(inactive.map((b) => b.payee)).toEqual(['ANCIEN GYM']);
+
+        const res = reconcileRecurringBills(txs, pinned, [], refDate);
+        expect(res.removedInactive.map((b) => b.payee)).toEqual(['ANCIEN GYM']);
+        expect(res.newlyFound.map((b) => b.payee)).toEqual(['LOYER']);
+        expect(res.updatedCount).toBe(1);
+        expect(res.nextPinned.find((p) => p.payee === 'SPOTIFY')?.averageAmount).toBe(14);
+        expect(res.nextPinned.some((p) => p.payee === 'ASSURANCE NEUVE')).toBe(true);
+        expect(res.nextPinned.some((p) => p.payee === 'LOYER')).toBe(true);
     });
 });

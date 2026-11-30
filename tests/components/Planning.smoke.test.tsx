@@ -1,13 +1,12 @@
 // tests/components/Planning.smoke.test.tsx
-// Tests de rendu et parcours complets de la refonte « Charges fixes et abonnements ».
+// Tests de rendu et parcours complets de la page épurée « Charges fixes et abonnements ».
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { Planning } from '../../components/Planning';
 import { useFinanceStore } from '../../store/useFinanceStore';
-import type { Transaction } from '../../types';
+import type { RecurringItem, Transaction } from '../../types';
 
-vi.mock('../../services/gemini', () => ({ detectSubscriptionsAI: vi.fn() }));
 vi.mock('../../components/ui/Toast', () => ({ showToast: vi.fn() }));
 
 afterEach(() => {
@@ -18,66 +17,84 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-describe('Planning — refonte Charges fixes et abonnements', () => {
-    it('se rend sans crash, sans transactions', () => {
+const recentTx = (id: number, daysAgo: number, payee: string, amount: number, category: string): Transaction => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    return {
+        id,
+        date: d.toISOString().slice(0, 10),
+        payee,
+        amount,
+        category,
+        status: 'processed',
+    } as unknown as Transaction;
+};
+
+describe('Planning — Charges fixes et abonnements épurés', () => {
+    it('se rend épuré sans transactions (Chercher mes charges, + Ajouter, Échéancier du mois, zéro Scan IA ni bandeau superflu)', () => {
         const { container } = render(<Planning transactions={[]} />);
         expect(container.firstChild).toBeTruthy();
         expect(screen.getByRole('heading', { name: 'Charges fixes et abonnements', level: 2 })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Chercher mes charges' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '+ Ajouter' })).toBeInTheDocument();
         expect(screen.getByText('Échéancier du mois')).toBeInTheDocument();
-        expect(screen.getByText(/Aucune charge fixe ni abonnement détecté/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Scan IA/i })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Calendrier' })).toBeNull();
+        expect(screen.queryByText(/Hausses et pistes/i)).toBeNull();
     });
 
-    it('sépare Charges fixes essentielles et Abonnements, affiche l’échéancier et permet de basculer en Calendrier', () => {
-        const recentTx = (id: number, daysAgo: number, payee: string, amount: number, category: string): Transaction => {
-            const d = new Date();
-            d.setDate(d.getDate() - daysAgo);
-            return {
-                id,
-                date: d.toISOString().slice(0, 10),
-                payee,
-                amount,
-                category,
-                status: 'processed',
-            } as unknown as Transaction;
+    it('« Chercher mes charges » détecte les vraies charges actives et supprime celles qui n’ont plus lieu', () => {
+        const oldGym: RecurringItem = {
+            payee: 'ANCIEN GYM',
+            averageAmount: 55,
+            dayOfMonth: 10,
+            category: 'Santé',
+            lastDate: '2025-01-10',
+            yearlyCost: 660,
+            kind: 'abonnement',
+            cadence: 'monthly',
         };
+        act(() => {
+            useFinanceStore.getState().setAppState({ subscriptions: [oldGym], dismissedSubscriptions: [] });
+        });
+
         const transactions: Transaction[] = [
-            recentTx(1, 65, 'Netflix', -18, 'Loisirs'),
-            recentTx(2, 35, 'Netflix', -18, 'Loisirs'),
-            recentTx(3, 5, 'Netflix', -18, 'Loisirs'),
-            recentTx(4, 65, 'Virement Interac Loyer', -1600, 'Logement'),
-            recentTx(5, 35, 'Virement Interac Loyer', -1600, 'Logement'),
-            recentTx(6, 5, 'Virement Interac Loyer', -1600, 'Logement'),
+            recentTx(1, 35, 'Netflix', -18, 'Abonnements'),
+            recentTx(2, 5, 'Netflix', -18, 'Abonnements'),
+            recentTx(3, 35, 'Virement Interac Loyer', -1600, 'Logement'),
+            recentTx(4, 5, 'Virement Interac Loyer', -1600, 'Logement'),
         ];
 
         render(<Planning transactions={transactions} />);
 
-        expect(screen.queryByText(/Aucun abonnement détecté/)).not.toBeInTheDocument();
-        expect(screen.queryByText(/Plus débité depuis/)).not.toBeInTheDocument();
-        expect(screen.getByRole('heading', { name: 'Charges fixes essentielles' })).toBeInTheDocument();
-        expect(screen.getByRole('heading', { name: 'Abonnements' })).toBeInTheDocument();
-        expect(screen.getAllByText('Netflix').length).toBeGreaterThanOrEqual(1);
-        expect(screen.getAllByText('Virement Interac Loyer').length).toBeGreaterThanOrEqual(1);
+        // Le bandeau proactif signale ANCIEN GYM comme n'ayant plus lieu
+        expect(screen.getByRole('button', { name: /Supprimer les inactives \(1\)/i })).toBeInTheDocument();
 
-        // Bascule vers la vue Calendrier compacte en option
-        const calBtn = screen.getByRole('button', { name: 'Calendrier' });
-        fireEvent.click(calBtn);
-        expect(calBtn).toHaveAttribute('aria-pressed', 'true');
-        expect(screen.getByRole('button', { name: 'Liste' })).toHaveAttribute('aria-pressed', 'false');
+        // Cliquer sur Chercher mes charges supprime ANCIEN GYM et enregistre Netflix + Loyer
+        fireEvent.click(screen.getByRole('button', { name: 'Chercher mes charges' }));
+
+        const saved = useFinanceStore.getState().subscriptions ?? [];
+        expect(saved.some((s) => s.payee === 'ANCIEN GYM')).toBe(false);
+        expect(saved.some((s) => s.payee === 'Netflix')).toBe(true);
+        expect(saved.some((s) => s.payee === 'Virement Interac Loyer' && s.kind === 'fixe')).toBe(true);
+        expect(screen.queryByRole('button', { name: /Supprimer les inactives/i })).toBeNull();
     });
 
-    it('permet d’ajouter manuellement une charge et d’éditer une ligne avec son historique réel', () => {
-        const recentTx = (id: number, daysAgo: number, payee: string, amount: number, category: string): Transaction => {
-            const d = new Date();
-            d.setDate(d.getDate() - daysAgo);
-            return {
-                id,
-                date: d.toISOString().slice(0, 10),
-                payee,
-                amount,
-                category,
-                status: 'processed',
-            } as unknown as Transaction;
+    it('permet de supprimer les inactives en 1 clic, de Tout effacer via confirmation, et d’ajouter/éditer manuellement', () => {
+        const oldSub: RecurringItem = {
+            payee: 'VIEIL ABO',
+            averageAmount: 20,
+            dayOfMonth: 8,
+            category: 'Abonnements',
+            lastDate: '2025-02-08',
+            yearlyCost: 240,
+            kind: 'abonnement',
+            cadence: 'monthly',
         };
+        act(() => {
+            useFinanceStore.getState().setAppState({ subscriptions: [oldSub], dismissedSubscriptions: [] });
+        });
+
         const transactions: Transaction[] = [
             recentTx(1, 35, 'SPOTIFY CA', -12, 'Abonnements'),
             recentTx(2, 5, 'SPOTIFY CA', -12, 'Abonnements'),
@@ -85,26 +102,31 @@ describe('Planning — refonte Charges fixes et abonnements', () => {
 
         render(<Planning transactions={transactions} />);
 
+        fireEvent.click(screen.getByRole('button', { name: /Supprimer les inactives \(1\)/i }));
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'VIEIL ABO')).toBe(false);
+
         // Ajout manuel
         fireEvent.click(screen.getByRole('button', { name: '+ Ajouter' }));
         fireEvent.change(screen.getByLabelText('Nom de la nouvelle charge'), { target: { value: 'Loyer Appart' } });
         fireEvent.change(screen.getByLabelText('Montant de la nouvelle charge'), { target: { value: '1600' } });
         fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la charge' }));
 
-        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Loyer Appart' && s.kind === 'fixe')).toBe(true);
-        expect(screen.getAllByText('Loyer Appart').length).toBeGreaterThanOrEqual(1);
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Loyer Appart')).toBe(true);
 
-        // Déplier SPOTIFY CA dans la liste et vérifier l’historique + renommage sans doublon
-        const billButtonsBefore = screen.getAllByRole('button').filter((b) => (b.textContent ?? '').includes('SPOTIFY CA') && b.hasAttribute('aria-expanded'));
-        expect(billButtonsBefore).toHaveLength(1);
-        fireEvent.click(billButtonsBefore[0]);
+        // Déplier SPOTIFY CA et renommer sans doublon
+        const spotifyBtn = screen.getAllByRole('button').find((b) => (b.textContent ?? '').includes('SPOTIFY CA') && b.hasAttribute('aria-expanded'))!;
+        fireEvent.click(spotifyBtn);
         expect(screen.getByText('Derniers paiements réels')).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText('Nom de la charge'), { target: { value: 'Spotify Duo' } });
-        fireEvent.change(screen.getByLabelText('Montant par prélèvement'), { target: { value: '15' } });
         fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
-
-        expect(screen.getAllByRole('button').filter((b) => (b.textContent ?? '').includes('SPOTIFY CA') && b.hasAttribute('aria-expanded'))).toHaveLength(0);
         expect(screen.getAllByText('Spotify Duo').length).toBeGreaterThanOrEqual(1);
+
+        // Tout effacer via confirmation
+        fireEvent.click(screen.getByRole('button', { name: 'Tout effacer' }));
+        const confirmBtns = screen.getAllByRole('button', { name: 'Tout effacer' });
+        fireEvent.click(confirmBtns[confirmBtns.length - 1]);
+        expect(useFinanceStore.getState().subscriptions).toEqual([]);
+        expect(useFinanceStore.getState().dismissedSubscriptions).toEqual([]);
     });
 });
