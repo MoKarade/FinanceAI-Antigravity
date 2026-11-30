@@ -229,5 +229,20 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
             fireEvent.click(screen.getByRole('button', { name: 'Période précédente' }));
             expect(screen.queryByRole('region', { name: 'Prévision fin de mois' })).toBeNull();
         });
+
+        it('n’affiche plus les boutons inutiles Synchroniser, Dépassés ni le bandeau Budget à jour', () => {
+            useFinanceStore.setState({ apiKeys: { gemini: '', finnhub: '', fintable: 'tok-test' } });
+            const items: BudgetCategory[] = [
+                { id: 'r1', name: 'Restaurants', target: 100, frequency: 'Monthly', type: 'Commun', nature: 'Envie' },
+            ];
+            const txs: Transaction[] = [
+                { id: 1, date: new Date().toISOString().slice(0, 10), payee: 'Resto', amount: -300, category: 'Restaurants' } as unknown as Transaction,
+            ];
+            render(<Budget transactions={txs} config={coupleConfig} budgetItems={items} setBudgetItems={() => {}} apiKey="" />);
+
+            expect(screen.queryByRole('button', { name: /Synchroniser/i })).toBeNull();
+            expect(screen.queryByRole('button', { name: /Dépassés/i })).toBeNull();
+            expect(screen.queryByText('Budget à jour')).toBeNull();
+        });
     });
 });

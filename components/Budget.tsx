@@ -19,7 +19,6 @@ import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdow
 import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome, autoUpgradeUncategorizedExpenses, findUnclassifiedExpenses, reclassifyExpensesAsCategory } from '../services/budgetAutoSync';
 import { computeMonthlyBudgetForecast } from '../services/budgetForecast';
 import { BudgetForecastCard } from './budget/BudgetForecastCard';
-import { maybeRunDailyFintableSync } from '../services/fintable/autoSync';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
 import { isTransferOrVirement, isCategoryHorsComparaison } from '../utils/spendRules';
 import { DualKPIStat } from './budget/DualKPIStat';
@@ -102,8 +101,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     const { timeView, periodOffset, customStart, customEnd, personFilter } = p;
     const setPersonFilter = p.setPersonFilter;
     const [inflationSim, setInflationSim] = useState(0);
-    const [onlyOverBudget, setOnlyOverBudget] = useState(false);
-    const [isSyncingBank, setIsSyncingBank] = useState(false);
     const todayIso = useTodayIsoLocal();
     const now = useMemo(() => parseLocalDateStr(todayIso), [todayIso]);
     const budgetItems = useMemo(
@@ -406,13 +403,26 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         [ledger],
     );
 
-    // Moyenne ramenée à la PÉRIODE affichée (×3 trimestre, ×12 année — même normalisation que la
-    // cible, sinon comparaison mensuel-vs-trimestre faussée). PAS d'inflationSim : la moyenne est
-    // un RÉEL historique, la simulation d'inflation ne s'applique qu'aux cibles projetées.
+    const currentPaceByItem = useMemo(
+        () => computeCurrentMonthlyPaceByCategory(transactions, budgetItems.map((i) => i.name), now),
+        [transactions, budgetItems, now],
+    );
+
+    const forecastBaselineByItem = useMemo(() => {
+        if (ledger.coveredFullMonths <= 0) return avg12ByItem;
+        const out: Record<string, number | null> = { ...avg12ByItem };
+        for (const name of Object.keys(currentPaceByItem)) {
+            out[name] = currentPaceByItem[name];
+        }
+        return out;
+    }, [ledger.coveredFullMonths, avg12ByItem, currentPaceByItem]);
+
+    // Moyenne ramenée à la PÉRIODE affichée (×3 trimestre, ×12 année) alignée sur le rythme actuel.
     const getDisplayAvg = (item: BudgetCategory): number | null => {
         const avg = avg12ByItem[item.name];
         if (avg === null || avg === undefined) return null;
-        return avg * getMultiplier();
+        const pace = currentPaceByItem[item.name] ?? avg;
+        return pace * getMultiplier();
     };
 
     const totalBudgetDisplay = budgetItems.reduce((sum, item) => sum + getDisplayTarget(item), 0);
@@ -439,7 +449,16 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // et la tuile DIT ce qu'elle exclut — un chiffre qui exclut quelque chose le dit.
     const totalSpentDisplay = totalSpent;
     const horsComparaisonDisplay = totalHorsComparaison;
-    const prevuDepensesDisplay = pastAverages.expenseAvgHorsComparaison * getMultiplier();
+    const currentPaceSpendTotal = useMemo(
+        () => budgetItems
+            .filter((item) => !isSavingsNature(item.nature))
+            .reduce((sum, item) => sum + (currentPaceByItem[item.name] ?? 0), 0),
+        [budgetItems, currentPaceByItem],
+    );
+    const prevuDepensesMensuel = pastAverages.fullMonths > 0 && currentPaceSpendTotal > 0
+        ? currentPaceSpendTotal
+        : pastAverages.expenseAvgHorsComparaison;
+    const prevuDepensesDisplay = prevuDepensesMensuel * getMultiplier();
     // [BUDGET-INCOME-REAL] Revenu de référence = MOYENNE RÉELLE (paie + divers) des mois pleins passés,
     // PAS le salaire d'onboarding. Sert au badge Excédentaire/Déficitaire (cohérent avec les tuiles réel).
     const avgRealIncomeDisplay = pastAverages.incomeAvg * getMultiplier();
@@ -515,7 +534,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         () => computeMonthlyBudgetForecast({
             transactions,
             budgetItems,
-            avg12ByItem,
+            avg12ByItem: forecastBaselineByItem,
             actualsMap,
             totalSpentCurrentMonth: totalSpentDisplay,
             currentIncomeBreakdown: incomeBreakdown,
@@ -523,7 +542,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             subscriptions,
             refDate: now,
         }),
-        [transactions, budgetItems, avg12ByItem, actualsMap, totalSpentDisplay, incomeBreakdown, pastAverages, subscriptions, now],
+        [transactions, budgetItems, forecastBaselineByItem, actualsMap, totalSpentDisplay, incomeBreakdown, pastAverages, subscriptions, now],
     );
 
     const isCurrentMonth = timeView === 'MONTH' && periodOffset === 0;
@@ -884,8 +903,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // revenu). Les ratios de comportement (effort, clé de partage) restent : ils ne disent pas le revenu.
     const maskedAttr = (v: number) => (isPrivacyMode ? MASKED_AMOUNT_LABEL : formatCAD(v));
 
-    const fintableToken = useFinanceStore(s => s.apiKeys?.fintable ?? '');
-    const fintableSyncReport = useFinanceStore(s => s.fintableSyncReport);
     const lastProjection = useFinanceStore(s => s.lastProjection);
     const navigateWithFocus = useFinanceStore(s => s.navigateWithFocus);
     const projectionSummary = useMemo(() => {
@@ -905,19 +922,9 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [lastProjection, coupleAnalysis.totalSavings, now]);
 
-    const currentPaceByItem = useMemo(
-        () => computeCurrentMonthlyPaceByCategory(transactions, budgetItems.map((i) => i.name), now),
-        [transactions, budgetItems, now],
-    );
-
     const driftedManualItems = useMemo(
         () => findDriftedManualItems(budgetItems, currentPaceByItem),
         [budgetItems, currentPaceByItem],
-    );
-
-    const autoCount = useMemo(
-        () => budgetItems.filter(b => b.autoTarget === true).length,
-        [budgetItems],
     );
 
     const isPersonFiltered = personFilter !== null && !coupleAnalysis.isSolo;
@@ -953,10 +960,8 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     }, [isPersonFiltered, actualsMap, budgetItems, personRatio, activePersonType]);
 
     const visibleGroupedItems = useMemo(() => {
-        const overSet = onlyOverBudget ? new Set(alerts.map(a => a.poste)) : null;
         const filterGroup = (list: BudgetCategory[]) => list.filter((item) => {
             if (isPersonFiltered && item.type !== 'Commun' && item.type !== activePersonType) return false;
-            if (overSet && !overSet.has(item.name)) return false;
             return true;
         });
         return {
@@ -964,32 +969,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             Envie: filterGroup(groupedItems.Envie),
             Epargne: filterGroup(groupedItems.Epargne),
         };
-    }, [groupedItems, isPersonFiltered, activePersonType, onlyOverBudget, alerts]);
-
-    const handleSyncBankNow = async () => {
-        if (isSyncingBank) return;
-        setIsSyncingBank(true);
-        try {
-            const outcome = await maybeRunDailyFintableSync({
-                maxAgeMs: 0,
-                ignoreCooldown: true,
-                autoCreditCards: true,
-            });
-            if (!outcome.ran) {
-                showToast('Synchronisation déjà en cours ou indisponible.', 'info');
-                return;
-            }
-            if (outcome.report.error) {
-                showToast(`Sync impossible : ${outcome.report.error}`, 'error');
-            } else if (outcome.report.transactionsAdded > 0) {
-                showToast(`${outcome.report.transactionsAdded} transaction(s) synchronisée(s).`, 'success');
-            } else {
-                showToast('Budget déjà à jour avec ta banque.', 'info');
-            }
-        } finally {
-            setIsSyncingBank(false);
-        }
-    };
+    }, [groupedItems, isPersonFiltered, activePersonType]);
 
     const handleAlignDrifted = () => {
         if (driftedManualItems.length === 0) return;
@@ -1090,11 +1070,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         );
     };
 
-    const lastSyncHeure =
-        fintableSyncReport?.error === null && fintableSyncReport.at
-            ? new Date(fintableSyncReport.at).toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' })
-            : null;
-
     // [S5-REFONTE-BUDGET] Contrôles de période/personne : dans l'en-tête de page quand l'espace Budget
     // les porte (`pilotage` fourni), sinon ici (Budget rendu seul).
     const nomsCouple: [string, string] | null = coupleAnalysis.user2
@@ -1189,7 +1164,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                 )}
                 <DualKPIStat
                     label="Restant"
-                    prevu={(pastAverages.incomeAvg - pastAverages.expenseAvgHorsComparaison) * getMultiplier()}
+                    prevu={(pastAverages.incomeAvg - prevuDepensesMensuel) * getMultiplier()}
                     reel={totalActualIncomeDisplay - totalSpentDisplay}
                     // [BUDGET-REEL-PREVISIONNEL-OBJECTIF] Objectif Restant = objectif Revenus −
                     // objectif Dépenses. Objectif Revenus absent ⇒ pas d'objectif de reste.
@@ -1211,44 +1186,18 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                 compact
             />
 
-            {/* Barre compacte de fraîcheur et d'actions rapides Budget */}
-            <div
-                aria-label="État et actions rapides du budget"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-bordure bg-surface px-3 py-2 sm:px-4"
-            >
-                <div className="flex flex-wrap items-center gap-2 text-tiny text-ink-300">
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-succes-texte/30 bg-succes-fond px-2.5 py-0.5 font-semibold text-succes-texte">
-                        <span className="w-1.5 h-1.5 rounded-full bg-succes-texte" aria-hidden="true" />
-                        Budget à jour
-                    </span>
-                    {lastSyncHeure ? (
-                        <span>Banque · {lastSyncHeure}</span>
-                    ) : (
-                        <span>
-                            {/* NOMBRE-NON-MONETAIRE : nombre de catégories suivies en moyenne auto */}
-                            {autoCount} poste{autoCount > 1 ? 's' : ''} en moyenne auto
-                        </span>
-                    )}
+            {(isPersonFiltered || driftedManualItems.length > 0) && (
+                <div
+                    aria-label="Actions rapides du budget"
+                    className="flex flex-wrap items-center justify-end gap-2"
+                >
                     {isPersonFiltered && (
                         <button
                             type="button"
                             onClick={() => setPersonFilter(null)}
-                            className="touch-target min-h-11 px-2.5 py-1 rounded-full border border-bordure-champ bg-surface-douce text-tiny font-medium text-ink-100 hover:bg-fond focus-ring"
+                            className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce text-tiny font-medium text-ink-100 hover:bg-fond focus-ring"
                         >
                             Vue : {activePersonName} · Voir le couple
-                        </button>
-                    )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                    {fintableToken && (
-                        <button
-                            type="button"
-                            onClick={() => { void handleSyncBankNow(); }}
-                            disabled={isSyncingBank}
-                            className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-100 disabled:opacity-60 focus-ring whitespace-nowrap"
-                        >
-                            {isSyncingBank ? 'Sync…' : 'Synchroniser'}
                         </button>
                     )}
                     {driftedManualItems.length > 0 && (
@@ -1261,23 +1210,8 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                             Aligner sur le réel ({driftedManualItems.length})
                         </button>
                     )}
-                    {alerts.length > 0 && (
-                        <button
-                            type="button"
-                            aria-pressed={onlyOverBudget}
-                            onClick={() => setOnlyOverBudget(v => !v)}
-                            className={`touch-target min-h-11 px-3 py-1.5 rounded-xl border text-tiny font-semibold focus-ring whitespace-nowrap ${
-                                onlyOverBudget
-                                    ? 'bg-erreur-fond border-erreur-texte/40 text-erreur-texte'
-                                    : 'border-bordure bg-fond text-ink-200 hover:bg-surface-douce'
-                            }`}
-                        >
-                            {/* NOMBRE-NON-MONETAIRE : nombre de catégories en dépassement */}
-                            {onlyOverBudget ? `Tout voir (${alerts.length})` : `Dépassés (${alerts.length})`}
-                        </button>
-                    )}
                 </div>
-            </div>
+            )}
 
             {/* ALERTS BANNER */}
             {timeView === 'MONTH' && alerts.length > 0 && (

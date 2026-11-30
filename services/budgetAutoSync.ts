@@ -8,6 +8,7 @@ import { syncBudgetWithTransactionCategories } from '../utils/budgetSync';
 import { isSavingsNature } from '../utils/budget';
 import { isTransferOrVirement } from '../utils/spendRules';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from './import/categoryRules';
+import { isInternalTransferLabel } from '../utils/transactionParser';
 import { isGenericBankingChannelKey, merchantKey } from './transactions/merchantProfile';
 import { extractRulePattern, smartCategorizeTransactions } from './transactions/smartCategorize';
 
@@ -86,7 +87,7 @@ export function computeBudgetSyncPatch(
     const items: BudgetCategory[] = [
         ...cleaned.map((b) => {
             const refreshed = sync.items.find((i) => i.id === b.id && i.name === b.name);
-            return b.autoTarget === true && refreshed ? refreshed : b;
+            return (b.autoTarget === true || b.target === 0) && refreshed ? refreshed : b;
         }),
         ...sync.items.filter((i) => addedSet.has(i.name)),
     ];
@@ -308,9 +309,16 @@ export function reclassifyDepositsAsIncome(
 }
 
 const STRICT_UNCLASSIFIED_KEYS = new Set(['', 'uncategorized', 'non categorise', 'inconnu', 'unknown']);
+const TRANSFER_CATEGORY_KEYS = new Set(['transfert', 'virement', 'virements']);
+const DAY_MS = 86_400_000;
 
 function isStrictUnclassifiedExpenseCategory(category: string | undefined | null): boolean {
     return STRICT_UNCLASSIFIED_KEYS.has(categoryKey(category ?? ''));
+}
+
+function isoDayNum(iso: string): number | null {
+    const t = Date.parse(`${iso}T00:00:00Z`);
+    return Number.isFinite(t) ? Math.round(t / DAY_MS) : null;
 }
 
 function expenseGroupKeyForTransaction(t: Transaction): string {
@@ -323,36 +331,69 @@ function expenseGroupKeyForTransaction(t: Transaction): string {
 }
 
 /**
- * Reclasse automatiquement les dépenses sortantes encore non catégorisées dès lors que
- * le moteur déterministe (règles perso, consensus manuel ou règles QC/CA) atteint une
- * confiance ≥ 75 %. Ne touche ni aux transactions manuelles ni à « Autre » ni aux revenus.
+ * Reclasse automatiquement les dépenses sortantes encore non catégorisées (ou en « Autre »
+ * lorsqu'une règle forte matche) et répare les anciens faux positifs marqués `isTransfer: true`
+ * alors qu'il s'agit d'un paiement externe (ex. loyer Interac) sans contrepartie interne.
  */
 export function autoUpgradeUncategorizedExpenses(
     transactions: readonly Transaction[],
     categorizationRules: readonly CategorizationRule[],
     budgetItems: readonly BudgetCategory[],
 ): { changed: boolean; transactions: Transaction[]; upgradedCount: number } {
-    const targetIds = new Set<number>();
+    const positiveDaysByCents = new Map<number, number[]>();
     for (const t of transactions) {
-        if (
-            Number.isFinite(t.amount)
-            && t.amount < 0
-            && !t.isDuplicate
-            && !t.isTransfer
-            && !isTransferOrVirement(t)
-            && t.status !== 'manual'
-            && isStrictUnclassifiedExpenseCategory(t.category)
-        ) {
-            targetIds.add(t.id);
-        }
+        if (!Number.isFinite(t.amount) || t.amount <= 0 || t.isDuplicate) continue;
+        const d = isoDayNum(t.date);
+        if (d === null) continue;
+        const cents = Math.round(Math.abs(t.amount) * 100);
+        const list = positiveDaysByCents.get(cents);
+        if (list) list.push(d);
+        else positiveDaysByCents.set(cents, [d]);
     }
 
+    const hasOppositeLegWithin3Days = (t: Transaction): boolean => {
+        const d = isoDayNum(t.date);
+        if (d === null) return false;
+        const cents = Math.round(Math.abs(t.amount) * 100);
+        const days = positiveDaysByCents.get(cents);
+        if (!days) return false;
+        return days.some((posDay) => Math.abs(posDay - d) <= 3);
+    };
+
+    const strictTargetIds = new Set<number>();
+    const autreTargetIds = new Set<number>();
+    const repairedTransferIds = new Set<number>();
+
+    const prepared = transactions.map((t): Transaction => {
+        if (!Number.isFinite(t.amount) || t.amount >= 0 || t.isDuplicate || t.status === 'manual') {
+            return t;
+        }
+        const catKey = categoryKey(t.category ?? '');
+        const flaggedTransfer = Boolean(t.isTransfer || TRANSFER_CATEGORY_KEYS.has(catKey));
+        if (flaggedTransfer && !isInternalTransferLabel(t.payee ?? '') && !hasOppositeLegWithin3Days(t)) {
+            repairedTransferIds.add(t.id);
+            return {
+                ...t,
+                isTransfer: false,
+                category: TRANSFER_CATEGORY_KEYS.has(catKey) ? 'Non catégorisé' : t.category,
+            };
+        }
+        if (flaggedTransfer) return t;
+        if (isStrictUnclassifiedExpenseCategory(t.category)) {
+            strictTargetIds.add(t.id);
+        } else if (catKey === 'autre') {
+            autreTargetIds.add(t.id);
+        }
+        return t;
+    });
+
+    const targetIds = new Set<number>([...strictTargetIds, ...autreTargetIds, ...repairedTransferIds]);
     if (targetIds.size === 0) {
         return { changed: false, transactions: transactions as Transaction[], upgradedCount: 0 };
     }
 
     const res = smartCategorizeTransactions({
-        transactions,
+        transactions: prepared,
         targetIds,
         categorizationRules,
         budgetItems,
@@ -361,7 +402,30 @@ export function autoUpgradeUncategorizedExpenses(
     let upgradedCount = 0;
     const upgradedTxs = transactions.map((orig, idx) => {
         if (!targetIds.has(orig.id)) return orig;
+        const prep = prepared[idx];
         const candidate = res.transactions[idx];
+
+        if (repairedTransferIds.has(orig.id)) {
+            upgradedCount += 1;
+            if (candidate && !candidate.isTransfer && !isStrictUnclassifiedExpenseCategory(candidate.category)) {
+                return candidate;
+            }
+            return prep;
+        }
+
+        if (autreTargetIds.has(orig.id)) {
+            if (
+                !candidate
+                || candidate.isTransfer
+                || isUncategorizedCategory(candidate.category)
+                || (candidate.confidence ?? 0) < 85
+            ) {
+                return orig;
+            }
+            upgradedCount += 1;
+            return candidate;
+        }
+
         if (
             !candidate
             || candidate.isTransfer

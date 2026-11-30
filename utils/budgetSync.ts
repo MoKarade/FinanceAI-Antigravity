@@ -12,6 +12,7 @@
 import type { BudgetCategory, Transaction } from '../types';
 import { matchTransactionToCategory, matchCategoryToName } from './budget';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from '../services/import/categoryRules';
+import { detectRecurringBills } from '../services/recurringBills';
 // Règles de dépense PARTAGÉES (module neutre : évite le cycle budgetSync ↔ budget).
 import {
     isSpend,
@@ -154,31 +155,31 @@ function estimateCurrentMonthlyPace(
         const prev3 = recentVals.length >= 3 ? recentVals[recentVals.length - 3] : 0;
         const recentActive = recentVals.filter((v) => v > 0).length;
 
-        // Régime A : actif les 3 derniers mois pleins → rythme actuel sur ces 3 mois
-        if (months.length >= 4 && recentActive === 3) {
-            return Math.max(0, Math.round((prev3 + prev2 + prev1) / 3));
-        }
-        // Régime B : nouvelle dépense régulière démarrée sur les 2 derniers mois pleins (±25 %)
+        // Palier récent confirmé sur les 2 derniers mois pleins (même si prev3 > 0 mais plus bas)
+        const twoMonthAvg = (prev1 + prev2) / 2;
         if (
             months.length >= 3
             && prev1 > 0
             && prev2 > 0
-            && prev3 === 0
             && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
+            && (prev3 === 0 || (twoMonthAvg > 0 && Math.abs(prev3 - twoMonthAvg) / twoMonthAvg > 0.35))
         ) {
-            return Math.max(0, Math.round((prev1 + prev2) / 2));
+            return Math.max(0, Math.round(twoMonthAvg));
         }
-        // Régime C : démarrée le mois dernier et confirmée ce mois-ci (±25 %)
+        // Nouveau palier démarré le mois dernier et confirmé ce mois-ci
         if (
             prev1 > 0
             && curVal > 0
-            && prev2 === 0
-            && prev3 === 0
             && Math.abs(curVal - prev1) / Math.max(curVal, prev1) <= 0.25
+            && (prev2 === 0 || Math.abs(prev2 - prev1) / prev1 > 0.35)
         ) {
             return Math.max(0, Math.round((prev1 + curVal) / 2));
         }
-        // Régime D : toute nouvelle dépense apparue uniquement ce mois-ci
+        // Régime stable : actif les 3 derniers mois pleins
+        if (months.length >= 4 && recentActive === 3) {
+            return Math.max(0, Math.round((prev3 + prev2 + prev1) / 3));
+        }
+        // Dépense apparue uniquement ce mois-ci
         if (allTimeTotal <= 0 && curVal > 0) {
             return Math.round(curVal);
         }
@@ -187,9 +188,27 @@ function estimateCurrentMonthlyPace(
     return Math.max(0, Math.round(allTimeAvg));
 }
 
+function activeBillMonthlyFloor(
+    transactions: readonly Transaction[],
+    ref: Date,
+    matcher: (billCategory: string) => string | undefined,
+): Map<string, number> {
+    const out = new Map<string, number>();
+    if (!transactions || transactions.length === 0) return out;
+    const bills = detectRecurringBills(transactions, ref);
+    for (const b of bills) {
+        if (b.cadence !== 'weekly' && b.cadence !== 'biweekly' && b.cadence !== 'monthly') continue;
+        const target = matcher(b.category);
+        if (!target) continue;
+        const monthlyEq = Number.isFinite(b.yearlyCost) ? b.yearlyCost / 12 : 0;
+        if (monthlyEq > 0) out.set(target, (out.get(target) ?? 0) + monthlyEq);
+    }
+    return out;
+}
+
 /**
  * Rythme mensuel ACTUEL (« en ce moment ») par poste sur tout l'historique : privilégie les
- * 3 derniers mois actifs ou un nouveau poste régulier récent, sans gonfler les dépenses ponctuelles.
+ * changements de palier récents, les 3 derniers mois actifs ou le plancher des charges fixes actives.
  */
 export const historicalMonthlyAverage = (
     transactions: Transaction[],
@@ -210,12 +229,14 @@ export const historicalMonthlyAverage = (
             byMonth.set(m, (byMonth.get(m) ?? 0) + spendAmountOf(t));
         }
     }
-    return estimateCurrentMonthlyPace(byMonth, months, current);
+    const pace = estimateCurrentMonthlyPace(byMonth, months, current);
+    const floor = activeBillMonthlyFloor(transactions, ref, (c) => (c === category ? category : undefined)).get(category) ?? 0;
+    return Math.max(pace, Math.round(floor));
 };
 
 /**
  * Calcule le rythme mensuel actuel pour chaque nom de poste de budget (rapprochement fuzzy
- * partagé avec le réel et le grand livre).
+ * partagé avec le réel et le grand livre) + plancher des charges fixes actives.
  */
 export function computeCurrentMonthlyPaceByCategory(
     transactions: readonly Transaction[],
@@ -244,8 +265,11 @@ export function computeCurrentMonthlyPaceByCategory(
         perMonth.set(m, (perMonth.get(m) ?? 0) + spendAmountOf(t));
     }
 
+    const floors = activeBillMonthlyFloor(transactions, ref, (rawCat) => matchCategoryToName(rawCat, categoryNames));
     for (const name of categoryNames) {
-        out[name] = estimateCurrentMonthlyPace(byCat.get(name)!, months, current);
+        const pace = estimateCurrentMonthlyPace(byCat.get(name)!, months, current);
+        const floor = floors.get(name) ?? 0;
+        out[name] = Math.max(pace, Math.round(floor));
     }
     return out;
 }
@@ -356,7 +380,7 @@ export function syncBudgetWithTransactionCategories(
     const kept = budgetItems
         .filter(item => observed.has(item.name))
         .map(item => {
-            if (item.autoTarget !== true) return item;
+            if (item.autoTarget !== true && item.target !== 0) return item;
             const target = historicalMonthlyAverage(transactions, item.name, ref, false);
             if (target === item.target) return item;
             refreshedCount++;

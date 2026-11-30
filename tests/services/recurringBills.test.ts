@@ -167,4 +167,19 @@ describe('recurringBills — détection précise des charges fixes et abonnement
         expect(summary.paidThisMonthTotal).toBe(850);
         expect(summary.remainingThisMonthTotal).toBe(1750); // 1600 + 150
     });
+
+    it('détecte en passe 2 inter-libellés un loyer de 1 600 $ dont le libellé change entre CSV et Fintable', () => {
+        const refDate = new Date(2026, 10, 15, 12, 0);
+        const txs: Transaction[] = [
+            tx(1, '2026-10-01', 'Virement envoyé à M. Tremblay', -1600, 'Non catégorisé'),
+            tx(2, '2026-11-01', 'Interac e-Transfer', -1600, 'Autre'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        const rent = bills.find((b) => Math.round(b.averageAmount) === 1600);
+        expect(rent).toBeDefined();
+        expect(rent?.kind).toBe('fixe');
+        expect(rent?.cadence).toBe('monthly');
+        expect(rent?.paidThisMonth).toBe(true);
+    });
 });

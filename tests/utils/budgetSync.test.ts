@@ -416,14 +416,35 @@ describe('rythme mensuel actuel (« en ce moment »)', () => {
 
         // Logement : Régime B (2 derniers mois pleins actifs à 1 600 $) → 1 600 $ au lieu de 3200/11 = 291 $
         expect(historicalMonthlyAverage(txs, 'Logement', refNov)).toBe(1600);
-        // Épicerie : hausse récente 400 + 700 + 740 → moyenne récente = 613 $
-        expect(historicalMonthlyAverage(txs, 'Épicerie', refNov)).toBe(613);
+        // Épicerie : palier récent 700 + 740 (vs 400 auparavant, > 35 %) → 720 $
+        expect(historicalMonthlyAverage(txs, 'Épicerie', refNov)).toBe(720);
         // Voyages : 1 seul mois actif → annualisé sur les 11 mois pleins = 200 $
         expect(historicalMonthlyAverage(txs, 'Voyages', refNov)).toBe(200);
 
         const pace = computeCurrentMonthlyPaceByCategory(txs, ['Logement', 'Épicerie', 'Voyages'], refNov);
         expect(pace.Logement).toBe(1600);
-        expect(pace.Épicerie).toBe(613);
+        expect(pace.Épicerie).toBe(720);
         expect(pace.Voyages).toBe(200);
+    });
+
+    it('détecte un changement de palier Logement (Hydro 120 $ puis Hydro + Loyer 1 720 $) et initialise un poste à 0 $', () => {
+        const refNov = new Date(2026, 10, 15, 12, 0);
+        const txs: Transaction[] = [
+            tx({ category: 'Logement', payee: 'HYDRO-QUEBEC', amount: -120, date: '2026-01-10' }),
+            tx({ category: 'Logement', payee: 'HYDRO-QUEBEC', amount: -120, date: '2026-08-10' }),
+            tx({ category: 'Logement', payee: 'HYDRO-QUEBEC', amount: -120, date: '2026-09-10' }),
+            tx({ category: 'Logement', payee: 'PROPRIO LOYER', amount: -1600, date: '2026-09-25' }),
+            tx({ category: 'Logement', payee: 'HYDRO-QUEBEC', amount: -120, date: '2026-10-10' }),
+            tx({ category: 'Logement', payee: 'PROPRIO LOYER', amount: -1600, date: '2026-10-25' }),
+        ];
+
+        // Palier récent (sept + oct à 1 720 $) vs août à 120 $ (> 35 % d'écart) → 1 720 $, pas 653 $ ni 1 187 $
+        expect(historicalMonthlyAverage(txs, 'Logement', refNov)).toBe(1720);
+        expect(computeCurrentMonthlyPaceByCategory(txs, ['Logement'], refNov).Logement).toBe(1720);
+
+        const existingZero = [{ ...item('Logement', 0), autoTarget: false }];
+        const synced = syncBudgetWithTransactionCategories(txs, existingZero, refNov);
+        expect(synced.changed).toBe(true);
+        expect(synced.items[0].target).toBe(1720);
     });
 });

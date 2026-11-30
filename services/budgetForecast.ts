@@ -702,6 +702,32 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
         const prev3 = recentVals.length >= 3 ? recentVals[recentVals.length - 3] : 0;
         const recentActive = recentVals.filter((v) => v > 0).length;
 
+        const computeStepPace = (currentVal: number, fallbackVal: number): number => {
+            if (months.length < 2 || !stats) return fallbackVal;
+            const twoMonthAvg = (prev1 + prev2) / 2;
+            if (
+                months.length >= 3
+                && prev1 > 0
+                && prev2 > 0
+                && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
+                && (prev3 === 0 || (twoMonthAvg > 0 && Math.abs(prev3 - twoMonthAvg) / twoMonthAvg > 0.35))
+            ) {
+                return twoMonthAvg;
+            }
+            if (
+                prev1 > 0
+                && currentVal > 0
+                && Math.abs(currentVal - prev1) / Math.max(currentVal, prev1) <= 0.25
+                && (prev2 === 0 || Math.abs(prev2 - prev1) / prev1 > 0.35)
+            ) {
+                return (prev1 + currentVal) / 2;
+            }
+            if (months.length >= 4 && recentActive === 3) {
+                return (prev3 + prev2 + prev1) / 3;
+            }
+            return fallbackVal;
+        };
+
         if (isFixed) {
             fixedSpent += spent;
 
@@ -725,28 +751,7 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
 
             if (!isDueThisMonth) continue;
 
-            let recentPace = baseline;
-            if (months.length >= 2 && stats) {
-                if (months.length >= 4 && recentActive === 3) {
-                    recentPace = (prev3 + prev2 + prev1) / 3;
-                } else if (
-                    months.length >= 3
-                    && prev1 > 0
-                    && prev2 > 0
-                    && prev3 === 0
-                    && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
-                ) {
-                    recentPace = (prev1 + prev2) / 2;
-                } else if (
-                    prev1 > 0
-                    && spent > 0
-                    && prev2 === 0
-                    && prev3 === 0
-                    && Math.abs(spent - prev1) / Math.max(spent, prev1) <= 0.25
-                ) {
-                    recentPace = (prev1 + spent) / 2;
-                }
-            }
+            const recentPace = computeStepPace(spent, baseline);
 
             const billsRemaining = billDueInMonthByCategory.get(item.name) ?? 0;
             const billsExpectedTotal = billExpectedTotalByCategory.get(item.name) ?? 0;
@@ -778,11 +783,10 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
             const isSporadic = months.length >= 2 && stats !== undefined && (isDormant || (activeFreq < 0.5 && recentActive < 2));
 
             let effectiveBaseline = baseline;
-            if (!isSporadic && months.length >= 2 && stats && recentActive >= 2) {
-                const recentAvg = recentVals.length === 3 && prev3 === 0 && prev1 > 0 && prev2 > 0
-                    && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
-                    ? (prev1 + prev2) / 2
-                    : recentVals.reduce((s, v) => s + v, 0) / Math.max(1, recentVals.length);
+            if (!isSporadic && months.length >= 2 && stats && (recentActive >= 2 || (prev1 > 0 && spent > 0))) {
+                const stepPace = computeStepPace(spent, baseline);
+                const fallbackRecent = recentVals.reduce((s, v) => s + v, 0) / Math.max(1, recentVals.length);
+                const recentAvg = stepPace !== baseline ? stepPace : fallbackRecent;
                 if (baseline > 0 && Math.abs(recentAvg - baseline) / baseline >= 0.25) {
                     effectiveBaseline = recentAvg;
                 } else if (baseline > 0) {

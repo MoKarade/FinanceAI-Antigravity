@@ -160,4 +160,22 @@ describe('budgetAutoSync', () => {
         expect(reclassified.transactions.find((t) => t.id === 2)?.category).toBe('Logement');
         expect(reclassified.transactions.find((t) => t.id === 3)?.category).toBe('Autre');
     });
+
+    it('répare un ancien faux positif isTransfer sur un loyer sans contrepartie mais garde un vrai transfert à 2 jambes', () => {
+        const transactions: Transaction[] = [
+            { id: 10, date: '2026-10-01', payee: 'Virement envoyé à Proprio /Loyer', amount: -1600, category: 'Transfert', status: 'processed', isTransfer: true },
+            { id: 11, date: '2026-10-05', payee: 'Virement - AccèsD', amount: -1600, category: 'Transfert', status: 'processed', isTransfer: true },
+            { id: 12, date: '2026-10-05', payee: 'Virement - AccèsD', amount: 1600, category: 'Transfert', status: 'processed', isTransfer: true },
+        ] as unknown as Transaction[];
+
+        const res = autoUpgradeUncategorizedExpenses(transactions, [], []);
+        expect(res.changed).toBe(true);
+        const repaired = res.transactions.find((t) => t.id === 10)!;
+        expect(repaired.isTransfer).toBe(false);
+        expect(repaired.category).toBe('Logement');
+
+        const realTransfer = res.transactions.find((t) => t.id === 11)!;
+        expect(realTransfer.isTransfer).toBe(true);
+        expect(realTransfer.category).toBe('Transfert');
+    });
 });
