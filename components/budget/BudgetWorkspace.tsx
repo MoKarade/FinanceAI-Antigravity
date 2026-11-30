@@ -20,7 +20,6 @@ import { useFinanceStore } from '../../store/useFinanceStore';
 import { usePendingFocus } from '../../utils/usePendingFocus';
 import { Budget } from '../Budget';
 import { Planning } from '../Planning';
-import { HealthIndicator } from '../dashboard/HealthIndicator';
 import { PageHeader } from '../ui/PageHeader';
 import { type IconName } from '../ui/Icon';
 import { showToast } from '../ui/Toast';
@@ -38,20 +37,18 @@ interface BudgetWorkspaceProps {
     apiKey: string;
 }
 
-type SubTab = 'budget' | 'fixed' | 'sante';
+type SubTab = 'budget' | 'fixed';
 
 const SUB_TABS: ReadonlyArray<{ id: SubTab; label: string; icon: IconName }> = [
     { id: 'budget', label: 'Budget', icon: 'chart' },
     { id: 'fixed', label: 'Charges fixes et abonnements', icon: 'clock' },
-    { id: 'sante', label: 'Santé', icon: 'health' }, // [PH4-D] indicateur de santé financière ramené du Dashboard
 ];
 
 /** [REFONTE-NAV-L5] Section de deep-link → sous-onglet (même patron que Settings). */
 function subTabForSection(section: string | null | undefined): SubTab | null {
     if (!section) return null;
-    if (section.startsWith('poste:')) return 'budget';
+    if (section.startsWith('poste:') || section === 'sante') return 'budget';
     if (section === 'abonnements' || section === 'fixed') return 'fixed';
-    if (section === 'sante') return 'sante';
     return null;
 }
 
@@ -137,9 +134,6 @@ export const BudgetWorkspace: React.FC<BudgetWorkspaceProps> = ({
             </TabPanel>
             <TabPanel idPrefix="budget" tab="fixed" when={sub === 'fixed'}>
                 <Planning transactions={transactions} apiKey={apiKey} />
-            </TabPanel>
-            <TabPanel idPrefix="budget" tab="sante" when={sub === 'sante'}>
-                <HealthIndicator />
             </TabPanel>
         </div>
     );

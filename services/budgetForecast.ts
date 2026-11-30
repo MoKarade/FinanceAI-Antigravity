@@ -1,17 +1,19 @@
 // services/budgetForecast.ts
 //
 // Moteur pur de prévisions budgétaires mensuelles :
-//   - Détecte automatiquement les flux de paie (employeurs) et leur cadence (aux 2 semaines,
-//     2 fois/mois, mensuelle, hebdomadaire) pour compter les salaires reçus vs prévus ce mois-ci.
-//   - Sépare charges fixes (ex. loyer déjà payé en début de mois) et dépenses variables
-//     (tendance du mois pondérée avec l'historique) pour une projection fin de mois réaliste.
-//   - Produit des constats structurés sans montant en texte brut (compatibles <PrivateAmount>).
+//   - Détecte automatiquement chaque flux salarial réel (fusion des libellés changeants,
+//     dédoublonnage le même jour, exclusion stricte des anciens emplois inactifs) et compte
+//     exactement les paies reçues vs attendues (hebdo, aux 2 semaines, 2×/mois, mensuel).
+//   - Anticipe aussi les revenus récurrents réguliers hors salaire (ex. allocations).
+//   - Sépare charges fixes dues ce mois-ci (annuelles exclues hors mois d'échéance), variables
+//     régulières et dépenses sporadiques (ex. voyages jamais multipliés par 30/jour).
 
 import type { BudgetCategory, RecurringItem, Transaction } from '../types';
-import { isSavingsNature } from '../utils/budget';
+import { isSavingsNature, matchCategoryToName } from '../utils/budget';
 import { classifyIncomeTransaction, fullHistoryMonths } from '../utils/budgetSync';
 import { isSpend, spendAmountOf } from '../utils/spendRules';
 import { categoryKey } from './import/categoryRules';
+import { detectRecurringBills, occurrencesInCalendarMonth, type DetectedRecurringBill } from './recurringBills';
 import { merchantKey } from './transactions/merchantProfile';
 
 const DAY_MS = 86_400_000;
@@ -23,6 +25,14 @@ const KNOWN_FIXED_CATEGORIES = new Set([
     'abonnements',
     'abonnement',
     'frais bancaires',
+]);
+
+const SALARY_STOPWORDS = new Set([
+    'PAIE', 'PAIES', 'SALAIRE', 'SALAIRES', 'PAYROLL', 'PAYCHECK', 'WAGES',
+    'DEPOT', 'DIRECT', 'DEPOSIT', 'VIREMENT', 'TRANSFERT', 'TRANSFER',
+    'SERVICE', 'SERVICES', 'DE', 'DU', 'LA', 'LE', 'DES', 'EN', 'PAR',
+    'INC', 'LTEE', 'LTD', 'CORP', 'CO', 'CANADA', 'QUEBEC', 'QC',
+    'EMPLOYEUR', 'REMUNERATION', 'CREDIT', 'FOND', 'FONDS', 'RECU', 'COMPTE',
 ]);
 
 export type SalaryCadence = 'weekly' | 'biweekly' | 'semimonthly' | 'monthly' | 'irregular';
@@ -155,6 +165,26 @@ function toMonthlyTarget(item: BudgetCategory): number {
     return item.target;
 }
 
+/**
+ * Normalise le libellé d'un employeur en ignorant les mots bancaires génériques (« PAIE »,
+ * « DEPOT DIRECT », « INC »…) pour éviter qu'un changement de banque/CSV ne crée 2 employeurs
+ * et double le nombre de paies attendues.
+ */
+export function salarySourceKey(payee: string): string {
+    const norm = (payee ?? '')
+        .normalize('NFD')
+        .replace(/\p{Diacritic}/gu, '')
+        .toUpperCase()
+        .replace(/[^A-Z]+/g, ' ')
+        .trim();
+    if (!norm) return 'salaire';
+    const words = norm
+        .split(/\s+/)
+        .filter((w) => w.length >= 2 && !SALARY_STOPWORDS.has(w));
+    if (words.length === 0) return 'salaire';
+    return words.slice(0, 2).join(' ').toLowerCase();
+}
+
 function cadenceLabelOf(cadence: SalaryCadence): string {
     switch (cadence) {
         case 'weekly': return 'Hebdomadaire';
@@ -162,6 +192,16 @@ function cadenceLabelOf(cadence: SalaryCadence): string {
         case 'semimonthly': return '2 fois / mois';
         case 'monthly': return 'Mensuelle';
         default: return 'Variable';
+    }
+}
+
+function maxInactiveDaysForCadence(cadence: SalaryCadence): number {
+    switch (cadence) {
+        case 'weekly': return 21;
+        case 'biweekly': return 35;
+        case 'semimonthly': return 38;
+        case 'monthly': return 48;
+        default: return 45;
     }
 }
 
@@ -198,18 +238,78 @@ function projectSteppedDatesInMonth(
     if (anchorUtc === null) return [];
     const stepMs = stepDays * DAY_MS;
     let cursor = anchorUtc;
-    while (cursor - stepMs >= monthStartUtc) {
-        cursor -= stepMs;
-    }
-    while (cursor < monthStartUtc) {
-        cursor += stepMs;
-    }
+    while (cursor - stepMs >= monthStartUtc) cursor -= stepMs;
+    while (cursor < monthStartUtc) cursor += stepMs;
     const dates: string[] = [];
     while (cursor <= monthEndUtc) {
         dates.push(utcDayMsToIso(cursor));
         cursor += stepMs;
     }
     return dates;
+}
+
+interface PayEvent {
+    date: string;
+    amount: number;
+}
+
+/** Regroupe plusieurs lignes tombant à ±1 jour sur un même payeur en 1 seul événement de paie. */
+function clusterPayEvents(txs: readonly { date: string; amount: number }[]): PayEvent[] {
+    const sorted = [...txs].sort((a, b) => a.date.localeCompare(b.date));
+    const events: PayEvent[] = [];
+    for (const row of sorted) {
+        const rowMs = toUtcDayMs(row.date);
+        if (rowMs === null || !Number.isFinite(row.amount) || row.amount <= 0) continue;
+        const last = events[events.length - 1];
+        if (last) {
+            const lastMs = toUtcDayMs(last.date)!;
+            if (Math.round((rowMs - lastMs) / DAY_MS) <= 1) {
+                last.amount += row.amount;
+                continue;
+            }
+        }
+        events.push({ date: row.date, amount: row.amount });
+    }
+    return events;
+}
+
+/**
+ * Fusionne des flux consécutifs non chevauchants (ex. changement de libellé entre banques/CSV)
+ * lorsque la transition est ≤ 35 jours et le montant médian proche (±25 %).
+ */
+function mergeSequentialStreams(streams: PayEvent[][]): PayEvent[][] {
+    if (streams.length <= 1) return streams;
+    const ordered = [...streams]
+        .filter((s) => s.length > 0)
+        .sort((a, b) => a[0].date.localeCompare(b[0].date));
+
+    const merged: PayEvent[][] = [];
+    for (const current of ordered) {
+        const curFirst = current[0].date;
+        const curFirstMs = toUtcDayMs(curFirst)!;
+        const curMed = median(current.slice(-6).map((e) => e.amount));
+
+        let targetIdx = -1;
+        for (let i = 0; i < merged.length; i++) {
+            const prev = merged[i];
+            const prevLast = prev[prev.length - 1].date;
+            if (prevLast >= curFirst) continue;
+            const gapDays = Math.round((curFirstMs - toUtcDayMs(prevLast)!) / DAY_MS);
+            if (gapDays > 35) continue;
+            const prevMed = median(prev.slice(-6).map((e) => e.amount));
+            if (prevMed > 0 && Math.abs(curMed - prevMed) / prevMed <= 0.25) {
+                targetIdx = i;
+                break;
+            }
+        }
+
+        if (targetIdx >= 0) {
+            merged[targetIdx] = clusterPayEvents([...merged[targetIdx], ...current]);
+        } else {
+            merged.push([...current]);
+        }
+    }
+    return merged;
 }
 
 function analyzeSalaryTracking(
@@ -225,6 +325,7 @@ function analyzeSalaryTracking(
     const monthEndIso = `${monthPrefix}-${pad2(daysInMonth)}`;
     const monthStartUtc = toUtcDayMs(monthStartIso)!;
     const monthEndUtc = toUtcDayMs(monthEndIso)!;
+    const todayUtc = toUtcDayMs(todayIso)!;
     const sixMonthsAgoDate = new Date(year, month - 6, 1);
     const sixMonthsAgoIso = `${sixMonthsAgoDate.getFullYear()}-${pad2(sixMonthsAgoDate.getMonth() + 1)}-01`;
 
@@ -254,11 +355,14 @@ function analyzeSalaryTracking(
 
     const bySource = new Map<string, Transaction[]>();
     for (const t of salaryTxs) {
-        const key = merchantKey(t.payee) || (t.payee || '').trim().toLowerCase() || 'salaire';
+        const key = salarySourceKey(t.payee ?? '');
         const list = bySource.get(key);
         if (list) list.push(t);
         else bySource.set(key, [t]);
     }
+
+    const rawStreams = [...bySource.values()].map((txs) => clusterPayEvents(txs));
+    const streams = mergeSequentialStreams(rawStreams);
 
     let totalReceivedCount = 0;
     let totalReceivedAmount = 0;
@@ -266,42 +370,53 @@ function analyzeSalaryTracking(
     let receivedInUnknownStreams = 0;
     let knownStreamsCount = 0;
     let totalRemainingAmount = 0;
+    let activeStreamsCount = 0;
     const nextPayDates: string[] = [];
-    let singleCadence: SalaryCadence = 'irregular';
+    let lastActiveCadence: SalaryCadence = 'irregular';
 
-    for (const streamTxs of bySource.values()) {
-        const distinctDates = Array.from(new Set(streamTxs.map((t) => t.date))).sort();
+    for (const events of streams) {
+        if (events.length === 0) continue;
+        const distinctDates = events.map((e) => e.date);
         const cadence = detectStreamCadence(distinctDates);
-        singleCadence = cadence;
-
-        const recentAmounts = streamTxs.slice(-6).map((t) => t.amount).filter(Number.isFinite);
+        const recentAmounts = events.slice(-6).map((e) => e.amount);
         const typicalAmount = median(recentAmounts);
-        const receivedInMonth = streamTxs.filter((t) => t.date.startsWith(monthPrefix));
-        const receivedDatesSet = new Set(receivedInMonth.map((t) => t.date));
-        const receivedAmount = receivedInMonth.reduce((s, t) => s + t.amount, 0);
+        const receivedInMonth = events.filter((e) => e.date.startsWith(monthPrefix));
+        const receivedDatesSet = new Set(receivedInMonth.map((e) => e.date));
+        const receivedAmount = receivedInMonth.reduce((s, e) => s + e.amount, 0);
+
+        const lastEventIso = distinctDates[distinctDates.length - 1];
+        const lastEventUtc = toUtcDayMs(lastEventIso)!;
+        const daysSinceLastPay = Math.round((todayUtc - lastEventUtc) / DAY_MS);
+        const maxInactiveDays = maxInactiveDaysForCadence(cadence);
+        const isStreamActive = receivedInMonth.length > 0 || daysSinceLastPay <= maxInactiveDays;
 
         totalReceivedCount += receivedInMonth.length;
         totalReceivedAmount += receivedAmount;
 
-        const pastTxs = streamTxs.filter((t) => t.date < monthStartIso);
-        const activePastMonths = new Set(pastTxs.map((t) => t.date.slice(0, 7))).size;
+        if (!isStreamActive) {
+            // Ancien employeur / flux terminé → ne jamais projeter de paies fantômes pour lui.
+            continue;
+        }
+
+        activeStreamsCount += 1;
+        lastActiveCadence = cadence;
+
+        const pastEvents = events.filter((e) => e.date < monthStartIso);
+        const activePastMonths = new Set(pastEvents.map((e) => e.date.slice(0, 7))).size;
 
         let expectedCount: number | null = null;
         let candidateDates: string[] = [];
 
-        if (cadence === 'weekly' || cadence === 'biweekly') {
-            const stepDays = cadence === 'weekly' ? 7 : 14;
-            const anchorIso = distinctDates[distinctDates.length - 1];
-            candidateDates = projectSteppedDatesInMonth(anchorIso, stepDays, monthStartUtc, monthEndUtc);
-            expectedCount = Math.max(receivedInMonth.length, candidateDates.length);
+        if (cadence === 'weekly') {
+            candidateDates = projectSteppedDatesInMonth(lastEventIso, 7, monthStartUtc, monthEndUtc).slice(0, 5);
+            expectedCount = Math.max(receivedInMonth.length, Math.min(5, candidateDates.length));
+        } else if (cadence === 'biweekly') {
+            candidateDates = projectSteppedDatesInMonth(lastEventIso, 14, monthStartUtc, monthEndUtc).slice(0, 3);
+            expectedCount = Math.max(receivedInMonth.length, Math.min(3, candidateDates.length));
         } else if (cadence === 'semimonthly') {
             expectedCount = Math.max(receivedInMonth.length, 2);
-            const earlyDays = distinctDates
-                .map((d) => Number(d.slice(8, 10)))
-                .filter((day) => day <= 15);
-            const lateDays = distinctDates
-                .map((d) => Number(d.slice(8, 10)))
-                .filter((day) => day > 15);
+            const earlyDays = distinctDates.map((d) => Number(d.slice(8, 10))).filter((day) => day <= 15);
+            const lateDays = distinctDates.map((d) => Number(d.slice(8, 10))).filter((day) => day > 15);
             const day1 = Math.min(daysInMonth, Math.round(earlyDays.length > 0 ? median(earlyDays) : 15));
             const day2 = Math.min(daysInMonth, Math.round(lateDays.length > 0 ? median(lateDays) : Math.min(30, daysInMonth)));
             candidateDates = [`${monthPrefix}-${pad2(day1)}`, `${monthPrefix}-${pad2(day2)}`].sort();
@@ -313,7 +428,10 @@ function analyzeSalaryTracking(
             );
             candidateDates = [`${monthPrefix}-${pad2(typicalDay)}`];
         } else if (activePastMonths >= 1) {
-            expectedCount = Math.max(receivedInMonth.length, Math.round(pastTxs.length / activePastMonths));
+            expectedCount = Math.max(
+                receivedInMonth.length,
+                Math.min(5, Math.round(pastEvents.length / activePastMonths)),
+            );
         }
 
         if (expectedCount !== null) {
@@ -344,75 +462,138 @@ function analyzeSalaryTracking(
         receivedSalaryAmount: Math.round(totalReceivedAmount),
         expectedRemainingSalary: Math.round(totalRemainingAmount),
         nextPayDateIso,
-        cadenceLabel: bySource.size > 1 ? 'Sources multiples' : cadenceLabelOf(singleCadence),
-        streamsCount: bySource.size,
+        cadenceLabel: activeStreamsCount > 1
+            ? 'Sources multiples'
+            : activeStreamsCount === 1
+                ? cadenceLabelOf(lastActiveCadence)
+                : 'Aucune paie récente',
+        streamsCount: activeStreamsCount,
     };
 }
 
-function detectFixedCategoryNames(
+/**
+ * Anticipe les revenus non-salariaux strictement mensuels et réguliers (ex. allocation) qui
+ * apparaissent sur au moins 2 mois récents consécutifs avec un montant stable (±15 %) et ne sont
+ * pas encore reçus ce mois-ci. N'anticipe jamais de remboursements ponctuels.
+ */
+function estimateRemainingRecurringOtherIncome(
     transactions: readonly Transaction[],
-    budgetItems: readonly BudgetCategory[],
-    subscriptions: readonly RecurringItem[],
     refDate: Date,
-): Set<string> {
-    const fixed = new Set<string>();
-    const subCategories = new Set(
-        subscriptions
-            .map((s) => categoryKey(s.category ?? ''))
-            .filter(Boolean),
-    );
+    monthPrefix: string,
+    todayIso: string,
+): number {
+    const year = refDate.getFullYear();
+    const month = refDate.getMonth();
+    const prev1Date = new Date(year, month - 1, 1);
+    const prev2Date = new Date(year, month - 2, 1);
+    const prev1Prefix = `${prev1Date.getFullYear()}-${pad2(prev1Date.getMonth() + 1)}`;
+    const prev2Prefix = `${prev2Date.getFullYear()}-${pad2(prev2Date.getMonth() + 1)}`;
+    const sixMonthsAgoDate = new Date(year, month - 6, 1);
+    const sixMonthsAgoIso = `${sixMonthsAgoDate.getFullYear()}-${pad2(sixMonthsAgoDate.getMonth() + 1)}-01`;
+    const todayUtc = toUtcDayMs(todayIso)!;
 
-    const months = fullHistoryMonths(transactions as Transaction[], refDate);
+    const bySource = new Map<string, { byMonth: Map<string, number>; lastDate: string }>();
+    for (const t of transactions) {
+        if (typeof t.date !== 'string' || t.date < sixMonthsAgoIso || t.date > `${monthPrefix}-31`) continue;
+        if (classifyIncomeTransaction(t) !== 'other') continue;
+        const srcKey = salarySourceKey(t.payee ?? '') || merchantKey(t.payee ?? '');
+        if (!srcKey || srcKey === 'salaire') continue;
+
+        const m = t.date.slice(0, 7);
+        let entry = bySource.get(srcKey);
+        if (!entry) {
+            entry = { byMonth: new Map(), lastDate: t.date };
+            bySource.set(srcKey, entry);
+        }
+        entry.byMonth.set(m, (entry.byMonth.get(m) ?? 0) + t.amount);
+        if (t.date > entry.lastDate) entry.lastDate = t.date;
+    }
+
+    let expectedOtherRemaining = 0;
+    for (const entry of bySource.values()) {
+        if ((entry.byMonth.get(monthPrefix) ?? 0) > 0) continue; // déjà reçu ce mois-ci
+        const m1 = entry.byMonth.get(prev1Prefix);
+        const m2 = entry.byMonth.get(prev2Prefix);
+        if (!m1 || !m2) continue; // doit être régulier sur les 2 derniers mois consécutifs
+        const lastUtc = toUtcDayMs(entry.lastDate);
+        if (lastUtc === null || Math.round((todayUtc - lastUtc) / DAY_MS) > 45) continue;
+
+        const pastAmounts = [...entry.byMonth.entries()]
+            .filter(([k]) => k < monthPrefix)
+            .map(([, v]) => v);
+        const med = median(pastAmounts);
+        if (med <= 0) continue;
+        const spreads = pastAmounts.map((v) => Math.abs(v - med) / med);
+        if (median(spreads) <= 0.15) {
+            expectedOtherRemaining += med;
+        }
+    }
+    return Math.round(expectedOtherRemaining);
+}
+
+interface CategoryHistoryStats {
+    activeMonths: number;
+    avgTxPerActiveMonth: number;
+    cv: number;
+    monthlyTotals: Map<string, number>;
+    lastMonthKey: string;
+}
+
+function buildCategoryHistoryStats(
+    transactions: readonly Transaction[],
+    budgetCategoryNames: readonly string[],
+    months: readonly string[],
+): Map<string, CategoryHistoryStats> {
+    const out = new Map<string, CategoryHistoryStats>();
+    if (months.length === 0) return out;
     const inHistory = new Set(months);
-    const monthTotalsByCat = new Map<string, Map<string, { total: number; count: number }>>();
+    const resolved = new Map<string, string>();
+    const rawPerCat = new Map<string, Map<string, { total: number; count: number }>>();
 
-    if (months.length >= 2) {
-        for (const t of transactions) {
-            if (!isSpend(t, false) || t.amount >= 0) continue;
-            const m = t.date?.slice(0, 7) ?? '';
-            if (!inHistory.has(m)) continue;
-            const catKey = categoryKey(t.category ?? '');
-            if (!catKey) continue;
-            let perMonth = monthTotalsByCat.get(catKey);
-            if (!perMonth) {
-                perMonth = new Map();
-                monthTotalsByCat.set(catKey, perMonth);
-            }
-            const cur = perMonth.get(m) ?? { total: 0, count: 0 };
-            cur.total += spendAmountOf(t);
-            cur.count += 1;
-            perMonth.set(m, cur);
+    for (const t of transactions) {
+        if (!isSpend(t, false) || t.amount >= 0) continue;
+        const m = t.date?.slice(0, 7) ?? '';
+        if (!inHistory.has(m)) continue;
+        const cat = t.category ?? '';
+        let resolvedName = resolved.get(cat);
+        if (resolvedName === undefined) {
+            resolvedName = matchCategoryToName(cat, budgetCategoryNames) ?? cat;
+            resolved.set(cat, resolvedName);
         }
+        let perMonth = rawPerCat.get(resolvedName);
+        if (!perMonth) {
+            perMonth = new Map();
+            rawPerCat.set(resolvedName, perMonth);
+        }
+        const cur = perMonth.get(m) ?? { total: 0, count: 0 };
+        cur.total += spendAmountOf(t);
+        cur.count += 1;
+        perMonth.set(m, cur);
     }
 
-    for (const item of budgetItems) {
-        if (isSavingsNature(item.nature)) continue;
-        const key = categoryKey(item.name);
-        if (!key) continue;
-        if (KNOWN_FIXED_CATEGORIES.has(key) || subCategories.has(key)) {
-            fixed.add(item.name);
-            continue;
-        }
-        const perMonth = monthTotalsByCat.get(key);
-        if (!perMonth || perMonth.size < 2) continue;
-        const entries = [...perMonth.values()];
-        const avgTxPerMonth = entries.reduce((s, e) => s + e.count, 0) / entries.length;
-        if (avgTxPerMonth > 2) continue;
-        const totals = entries.map((e) => e.total);
-        const mean = totals.reduce((s, v) => s + v, 0) / totals.length;
-        if (mean <= 0) continue;
-        const variance = totals.reduce((s, v) => s + (v - mean) ** 2, 0) / totals.length;
-        const cv = Math.sqrt(variance) / mean;
-        if (cv <= 0.2) fixed.add(item.name);
+    for (const [name, perMonth] of rawPerCat) {
+        const entries = [...perMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        const values = entries.map(([, e]) => e.total);
+        const counts = entries.map(([, e]) => e.count);
+        const mean = values.reduce((s, v) => s + v, 0) / Math.max(1, values.length);
+        const variance = values.reduce((s, v) => s + (v - mean) ** 2, 0) / Math.max(1, values.length);
+        const cv = mean > 0 ? Math.sqrt(variance) / mean : 1;
+        out.set(name, {
+            activeMonths: entries.length,
+            avgTxPerActiveMonth: counts.reduce((s, c) => s + c, 0) / Math.max(1, entries.length),
+            cv,
+            monthlyTotals: new Map(entries.map(([k, e]) => [k, e.total])),
+            lastMonthKey: entries[entries.length - 1]?.[0] ?? '',
+        });
     }
 
-    return fixed;
+    return out;
 }
 
 /**
- * Calcule les prévisions réalistes du mois en cours : suivi des salaires reçus vs prévus,
- * projection des charges fixes restantes et rythme des dépenses variables, marge journalière
- * et constats clés prêts pour l'affichage.
+ * Calcule les prévisions réalistes du mois en cours : suivi exact des salaires reçus vs prévus,
+ * revenus récurrents attendus, séparation charges fixes dues ce mois-ci vs dépenses variables
+ * régulières ou sporadiques, marge journalière et constats clés prêts pour l'affichage.
  */
 export function computeMonthlyBudgetForecast(input: BudgetForecastInput): MonthlyBudgetForecast {
     const {
@@ -438,17 +619,43 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
     const progress = currentDay / daysInMonth;
 
     const salaryTracking = analyzeSalaryTracking(transactions, refDate, monthPrefix, todayIso, daysInMonth);
+    const recurringOtherRemaining = estimateRemainingRecurringOtherIncome(transactions, refDate, monthPrefix, todayIso);
 
     const receivedIncome = Number.isFinite(currentIncomeBreakdown.total) ? currentIncomeBreakdown.total : 0;
-    let expectedRemainingIncome = 0;
+    let expectedRemainingSalary = 0;
     if (salaryTracking.expectedCount !== null) {
-        expectedRemainingIncome = salaryTracking.expectedRemainingSalary;
+        expectedRemainingSalary = salaryTracking.expectedRemainingSalary;
     } else if (pastAverages.fullMonths > 0 && pastAverages.salaryAvg > 0) {
-        expectedRemainingIncome = Math.max(0, pastAverages.salaryAvg - currentIncomeBreakdown.salary);
+        expectedRemainingSalary = Math.max(0, pastAverages.salaryAvg - currentIncomeBreakdown.salary);
     }
+    const expectedRemainingIncome = Math.round(expectedRemainingSalary + recurringOtherRemaining);
     const projectedIncome = Math.round(receivedIncome + expectedRemainingIncome);
 
-    const fixedCategories = detectFixedCategoryNames(transactions, budgetItems, subscriptions, refDate);
+    const detectedBills = detectRecurringBills(transactions, refDate);
+    const nonSavingsItems = budgetItems.filter((item) => !isSavingsNature(item.nature));
+    const budgetNames = nonSavingsItems.map((i) => i.name);
+
+    const billsByCategory = new Map<string, DetectedRecurringBill[]>();
+    const billDueInMonthByCategory = new Map<string, number>();
+    const subCategories = new Set<string>();
+
+    for (const s of subscriptions) {
+        const k = categoryKey(s.category ?? '');
+        if (k) subCategories.add(k);
+    }
+
+    for (const b of detectedBills) {
+        const catName = matchCategoryToName(b.category, budgetNames) ?? b.category;
+        const list = billsByCategory.get(catName) ?? [];
+        list.push(b);
+        billsByCategory.set(catName, list);
+        if (occurrencesInCalendarMonth(b, year, month).length > 0) {
+            billDueInMonthByCategory.set(catName, (billDueInMonthByCategory.get(catName) ?? 0) + b.remainingThisMonthAmount);
+        }
+    }
+
+    const months = fullHistoryMonths(transactions as Transaction[], refDate);
+    const catStats = buildCategoryHistoryStats(transactions, budgetNames, months);
 
     let fixedSpent = 0;
     let fixedRemaining = 0;
@@ -458,8 +665,7 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
     const upcomingFixedCategories: Array<{ name: string; remaining: number }> = [];
     const acceleratingCategories: Array<{ name: string; projected: number; baseline: number; deltaPct: number }> = [];
 
-    for (const item of budgetItems) {
-        if (isSavingsNature(item.nature)) continue;
+    for (const item of nonSavingsItems) {
         const targetMonthly = toMonthlyTarget(item);
         totalSpendTargetMonthly += targetMonthly;
 
@@ -469,28 +675,67 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
             ? avgVal
             : targetMonthly;
 
-        if (fixedCategories.has(item.name)) {
+        const key = categoryKey(item.name);
+        const stats = catStats.get(item.name);
+        const catBills = billsByCategory.get(item.name) ?? [];
+        const hasFixedStats = Boolean(stats && stats.activeMonths >= 2 && stats.avgTxPerActiveMonth <= 2 && stats.cv <= 0.2);
+        const isFixed = KNOWN_FIXED_CATEGORIES.has(key) || subCategories.has(key) || hasFixedStats;
+
+        if (isFixed) {
             fixedSpent += spent;
-            const remaining = baseline > 0 && spent >= baseline * 0.85
+
+            const activeFreq = months.length > 0 && stats ? stats.activeMonths / months.length : 1;
+            const hasBillDueThisMonth = catBills.some((b) => occurrencesInCalendarMonth(b, year, month).length > 0);
+            const isMonthlyRecurring = months.length === 0
+                || activeFreq >= 0.5
+                || item.frequency === 'Monthly'
+                || hasBillDueThisMonth;
+
+            // Charge annuelle / trimestrielle hors de son mois d'échéance → 0 $ attendu ce mois-ci.
+            const nonMonthlyBillsOnly = catBills.length > 0 && catBills.every((b) => b.cadence === 'yearly' || b.cadence === 'quarterly');
+            let isDueThisMonth = isMonthlyRecurring;
+            if (nonMonthlyBillsOnly && !hasBillDueThisMonth) {
+                isDueThisMonth = false;
+            } else if ((item.frequency === 'Yearly' || item.frequency === 'Quarterly') && !hasBillDueThisMonth && months.length >= 2 && activeFreq < 0.5) {
+                isDueThisMonth = false;
+            }
+
+            if (!isDueThisMonth) continue;
+
+            const billRemaining = billDueInMonthByCategory.get(item.name) ?? 0;
+            const targetRemaining = baseline > 0 && spent >= baseline * 0.85
                 ? 0
                 : Math.max(0, baseline - spent);
+            const remaining = catBills.length > 0
+                ? (spent >= baseline * 0.85 ? 0 : Math.max(billRemaining, targetRemaining))
+                : targetRemaining;
+
             fixedRemaining += remaining;
             if (remaining >= 20) {
                 upcomingFixedCategories.push({ name: item.name, remaining: Math.round(remaining) });
             }
         } else {
             variableSpent += spent;
-            const weight = currentDay < 4 ? 0.15 : Math.min(0.85, progress);
-            const currentDaily = spent / currentDay;
+            const activeFreq = months.length >= 2 && stats ? stats.activeMonths / months.length : 1;
+            const isSporadic = months.length >= 2 && stats !== undefined && activeFreq < 0.5;
             const histDaily = baseline / daysInMonth;
-            const blendedDaily = baseline > 0
-                ? weight * currentDaily + (1 - weight) * histDaily
-                : currentDaily;
-            const remaining = remainingDaysAfterToday * blendedDaily;
+
+            let remaining = 0;
+            if (isSporadic) {
+                // Dépense sporadique (ex. Voyages) : amortie si 0 dépensé, et 0 addition si un achat ponctuel vient d'être fait.
+                remaining = spent > 0 ? 0 : remainingDaysAfterToday * histDaily * activeFreq * 0.35;
+            } else {
+                const weight = currentDay < 4 ? 0.15 : Math.min(0.85, progress);
+                const currentDaily = spent / currentDay;
+                const blendedDaily = baseline > 0
+                    ? weight * currentDaily + (1 - weight) * histDaily
+                    : currentDaily;
+                remaining = remainingDaysAfterToday * blendedDaily;
+            }
             variableRemaining += remaining;
 
             const projectedItem = spent + remaining;
-            if (baseline >= 30 && projectedItem > baseline * 1.15 && projectedItem - baseline >= 25) {
+            if (!isSporadic && baseline >= 30 && projectedItem > baseline * 1.15 && projectedItem - baseline >= 25) {
                 acceleratingCategories.push({
                     name: item.name,
                     projected: Math.round(projectedItem),
@@ -590,7 +835,7 @@ export function computeMonthlyBudgetForecast(input: BudgetForecastInput): Monthl
         remainingDays,
         salaryTracking,
         receivedIncome: Math.round(receivedIncome),
-        expectedRemainingIncome: Math.round(expectedRemainingIncome),
+        expectedRemainingIncome,
         projectedIncome,
         fixedSpent: Math.round(fixedSpent),
         fixedRemaining: Math.round(fixedRemaining),

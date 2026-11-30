@@ -41,12 +41,11 @@ test.describe('KPI quotidiens — Accueil, Futur et Budget', () => {
     expect(nombre, `Patrimoine Futur doit être > 0, reçu: "${texteValeur}"`).toBeGreaterThan(0);
   });
 
-  test("coussin d'urgence affiche un nombre de mois > 0 dans Budget → Santé", async ({ page }) => {
+  test("coussin d'urgence affiche un nombre de mois > 0 dans Budget (Santé intégrée)", async ({ page }) => {
     await page.goto('/#BUDGET');
     await page.waitForLoadState('domcontentloaded');
-    await page.getByRole('tab', { name: 'Santé', exact: true }).click();
 
-    const titreHealth = page.locator('#main').getByText('Santé financière').first();
+    const titreHealth = page.locator('#main').getByText(/Santé financière/i).first();
     await expect(titreHealth).toBeVisible({ timeout: 10_000 });
 
     const labelCoussin = page.locator('#main').getByText(/coussin/i).first();

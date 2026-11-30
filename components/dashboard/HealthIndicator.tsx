@@ -41,7 +41,7 @@ const selectFireTarget = (chart: ReadonlyArray<{ FireTarget?: number }>): number
 // [PH4D-BUDGET-RATIOS] référence stable pour le fallback abonnements (évite une nouvelle [] par render).
 const EMPTY_SUBS: RecurringItem[] = [];
 
-export const HealthIndicator: React.FC<{ className?: string }> = ({ className = '' }) => {
+export const HealthIndicator: React.FC<{ className?: string; compact?: boolean }> = ({ className = '', compact = false }) => {
     // P1 gating — score 0-100 sans données → bogus. On masque tant que pas saisi.
     // IMPORTANT : on lit hasData ici, mais l'early-return est APRÈS tous les
     // hooks (plus bas). Un return avant un hook = React #310 "rendered more
@@ -113,79 +113,98 @@ export const HealthIndicator: React.FC<{ className?: string }> = ({ className = 
 
     const totalWeight = Object.values(weights).reduce((s, w) => s + w, 0);
 
-    // Géométrie du donut SVG (rayon 56, stroke 8)
-    const RADIUS = 56;
+    // Géométrie du donut SVG (compact : rayon 30, standard : rayon 56)
+    const size = compact ? 76 : 128;
+    const center = size / 2;
+    const RADIUS = compact ? 30 : 56;
+    const strokeWidth = compact ? 7 : 8;
     const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
     // Mode discret : anneau vide (sa longueur trahit le score).
     const dashOffset = totalScore === null || isPrivacyMode ? CIRCUMFERENCE : CIRCUMFERENCE * (1 - totalScore / 100); // null → anneau VIDE
+    const statusBadge = totalScore === null
+        ? { label: 'En attente', className: 'border-bordure bg-surface-douce text-ink-300' }
+        : totalScore >= 70
+            ? { label: 'Solide', className: 'border-succes-texte/30 bg-succes-fond text-succes-texte' }
+            : totalScore >= 40
+                ? { label: 'À surveiller', className: 'border-alerte-texte/30 bg-alerte-fond text-alerte-texte' }
+                : { label: 'Critique', className: 'border-erreur-texte/30 bg-erreur-fond text-erreur-texte' };
 
     return (
-        <div className={`rounded-card border border-white/10 bg-white/5 p-4 ${className}`}>
-            <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center gap-2">
-                    <Icon name="health" size={16} className="text-ink-300" />
-                    <h2 className="font-bold text-ink-50">Santé financière</h2>
+        <div className={`gf-terminal-card rounded-2xl border border-bordure bg-surface p-4 lg:p-5 ${className}`}>
+            <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2 min-w-0">
+                    <Icon name="health" size={16} className="text-ink-300 shrink-0" />
+                    <h2 className="text-[16px] font-semibold text-ink-50 truncate">
+                        {compact ? 'Score de santé financière' : 'Santé financière'}
+                    </h2>
                 </div>
                 <button
                     type="button"
                     onClick={() => setShowSettings(s => !s)}
                     aria-expanded={showSettings}
                     aria-label="Paramétrer les pondérations"
-                    className="text-tiny text-ink-400 hover:text-ink-200 transition-colors focus-ring rounded-sm px-2 py-1"
+                    className="touch-target min-h-11 px-2.5 text-tiny text-ink-300 hover:text-ink-50 transition-colors focus-ring rounded-lg shrink-0"
                 >
                     {showSettings ? 'Fermer' : 'Paramétrer'}
                 </button>
             </div>
 
-            <div className="flex items-center gap-6">
+            <div className={compact ? 'flex flex-col gap-3.5' : 'flex flex-col sm:flex-row sm:items-center gap-5'}>
                 {/* Donut chart SVG */}
-                <div className="relative shrink-0">
-                    {/* [A11Y-HEALTH-DONUT-ARIA-HIDDEN] (audit 2026-09-07) Le score est déjà en texte à côté :
-                        le donut est décoratif pour un lecteur d'écran (1.1.1). */}
-                    <svg width="128" height="128" viewBox="0 0 128 128" className="transform -rotate-90" aria-hidden="true">
-                        <circle
-                            cx="64"
-                            cy="64"
-                            r={RADIUS}
-                            fill="none"
-                            stroke="rgba(255,255,255,0.08)"
-                            strokeWidth="8"
-                        />
-                        <circle
-                            cx="64"
-                            cy="64"
-                            r={RADIUS}
-                            fill="none"
-                            className={`${colors.ring} transition-all duration-700`}
-                            strokeWidth="8"
-                            strokeDasharray={CIRCUMFERENCE}
-                            /* MONTANT-MASQUE-AILLEURS : `dashOffset` vaut CIRCUMFERENCE (anneau vide) en mode discret, voir plus haut */
-                            strokeDashoffset={dashOffset}
-                            strokeLinecap="round"
-                        />
-                    </svg>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center">
-                        <div className={`text-2xl font-black ${colors.text} tabular-nums`}>{totalScore == null ? '—' : <PrivateAmount>{totalScore}</PrivateAmount>}</div>
-                        <div className="text-tiny text-ink-400">/ 100</div>
+                <div className={compact ? 'flex items-center gap-3.5' : 'relative shrink-0 self-start sm:self-center'}>
+                    <div className="relative shrink-0">
+                        {/* [A11Y-HEALTH-DONUT-ARIA-HIDDEN] (audit 2026-09-07) Le score est déjà en texte à côté :
+                            le donut est décoratif pour un lecteur d'écran (1.1.1). */}
+                        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="transform -rotate-90" aria-hidden="true">
+                            <circle
+                                cx={center}
+                                cy={center}
+                                r={RADIUS}
+                                fill="none"
+                                stroke="var(--bordure)"
+                                strokeWidth={strokeWidth}
+                            />
+                            <circle
+                                cx={center}
+                                cy={center}
+                                r={RADIUS}
+                                fill="none"
+                                className={`${colors.ring} transition-all duration-700`}
+                                strokeWidth={strokeWidth}
+                                strokeDasharray={CIRCUMFERENCE}
+                                /* MONTANT-MASQUE-AILLEURS : `dashOffset` vaut CIRCUMFERENCE (anneau vide) en mode discret, voir plus haut */
+                                strokeDashoffset={dashOffset}
+                                strokeLinecap="round"
+                            />
+                        </svg>
+                        <div className="absolute inset-0 flex flex-col items-center justify-center">
+                            <div className={`${compact ? 'text-[17px]' : 'text-2xl'} font-black ${colors.text} tabular-nums leading-none`}>
+                                {totalScore == null ? '—' : <PrivateAmount>{totalScore}</PrivateAmount>}
+                            </div>
+                            <div className="text-[10px] text-ink-400 mt-0.5">/ 100</div>
+                        </div>
                     </div>
+                    {compact && (
+                        <div className="flex flex-col gap-1 min-w-0">
+                            <span className={`self-start inline-flex items-center px-2.5 py-0.5 rounded-full border text-tiny font-semibold ${statusBadge.className}`}>
+                                {statusBadge.label}
+                            </span>
+                            <p className="text-meta text-ink-300 leading-snug">
+                                Synthèse épargne, coussin, endettement et budget.
+                            </p>
+                        </div>
+                    )}
                 </div>
 
                 {/* Breakdown */}
-                <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex-1 min-w-0 space-y-2">
                     {metrics.map(m => {
                         const mColors = colorForHealthScore(m.value);
                         return (
                             <div key={m.id} className="group">
-                                <div className="flex items-center justify-between text-meta">
-                                    <span className="text-ink-300 truncate" title={m.help}>{m.label}</span>
-                                    {/* [HEALTH-CORRUPTION-INDISTINGUABLE-D-UNE-ABSENCE] L'`aria-label` disait
-                                        « donnée indisponible » pour TOUS les états indisponibles — y compris,
-                                        depuis le lot 31, « ta donnée est corrompue, va la corriger ». Trois
-                                        situations aux actions opposées annoncées d'une seule phrase. Il porte
-                                        désormais la vraie raison (`m.raw`), et `aria-describedby` ASSOCIE
-                                        explicitement le score à sa ligne de détail — sans quoi un lecteur
-                                        d'écran qui navigue par éléments, et non au fil du texte, ne la
-                                        rencontre jamais (audit a11y, panel PR #757). */}
+                                <div className="flex items-center justify-between gap-2 text-meta">
+                                    <span className="text-ink-200 font-medium truncate" title={m.help}>{m.label}</span>
+                                    {/* [HEALTH-CORRUPTION-INDISTINGUABLE-D-UNE-ABSENCE] */}
                                     <span
                                         className={`font-mono font-bold shrink-0 ${m.available ? mColors.text : 'text-ink-400'}`}
                                         aria-label={m.available ? undefined : `${m.label} : ${healthRawText(m.raw, isPrivacyMode)}`}
@@ -193,27 +212,17 @@ export const HealthIndicator: React.FC<{ className?: string }> = ({ className = 
                                     >{m.available ? <PrivateAmount>{Math.round(m.value)}</PrivateAmount> : '—'}</span>
                                 </div>
                                 <div className="flex items-center gap-2 mt-0.5">
-                                    <div className="flex-1 h-1 bg-black/40 rounded-full overflow-hidden">
+                                    <div className="flex-1 h-1.5 bg-surface-douce border border-bordure rounded-full overflow-hidden">
                                         <div
-                                            className={`h-full transition-all duration-500 ${m.value >= 70 ? 'bg-success-400' : m.value >= 40 ? 'bg-warning-400' : 'bg-danger-400'}`}
+                                            className={`h-full transition-all duration-500 ${m.value >= 70 ? 'bg-succes-texte' : m.value >= 40 ? 'bg-alerte-texte' : 'bg-erreur-texte'}`}
                                             style={{ width: `${m.available && !isPrivacyMode ? m.value : 0}%` }}
                                         />
                                     </div>
+                                    {/* NOMBRE-NON-MONETAIRE : poids configuré de la métrique */}
                                     <span className="text-tiny text-ink-400 font-mono shrink-0 tabular-nums">{weights[m.id]}%</span>
                                 </div>
-                                {/* `m.help` ne transitait QUE par l'attribut `title` du libellé, sur un
-                                    `<span>` non focusable : hors clavier, invisible au tactile, et non
-                                    annoncé de façon fiable par un lecteur d'écran sur un élément sans rôle
-                                    (audit a11y, panel PR #757). Le `title` reste pour la souris ; la
-                                    justification est désormais AUSSI dans la description accessible, en
-                                    `sr-only`, donc elle ne dépend plus d'un survol — ce qui retire du même
-                                    coup la question WCAG 1.4.13 (contenu déclenché au survol), puisque
-                                    l'information ne dépend plus du tooltip pour exister. */}
-                                <div id={`${detailIdPrefix}-${m.id}`} className="text-tiny text-ink-400 mt-0.5">
-                                    {/* [A11Y-PRIVACY-HEALTH-RAW] Le détail est une liste de SEGMENTS,
-                                        pas une chaîne : les deux montants (cible FIRE, coût mensuel des
-                                        abonnements) restent des nœuds, donc `PrivateAmount` peut les
-                                        masquer. Une chaîne interpolée ne se masque pas. */}
+                                <div id={`${detailIdPrefix}-${m.id}`} className="text-tiny text-ink-400 mt-0.5 leading-snug">
+                                    {/* [A11Y-PRIVACY-HEALTH-RAW] */}
                                     {m.raw.map((part, i) => (part.type !== 'texte'
                                         ? <PrivateAmount key={i}>{part.texte}</PrivateAmount>
                                         : <React.Fragment key={i}>{part.texte}</React.Fragment>
@@ -226,25 +235,26 @@ export const HealthIndicator: React.FC<{ className?: string }> = ({ className = 
             </div>
 
             {showSettings && (
-                <div className="mt-4 pt-3 border-t border-white/10 space-y-2">
-                    <div className="flex items-center justify-between mb-2">
+                <div className="mt-4 pt-3 border-t border-bordure space-y-2">
+                    <div className="flex items-center justify-between gap-2 mb-2">
                         <span className="text-meta font-bold text-ink-200">Pondérations</span>
                         <div className="flex items-center gap-2">
-                            <span className={`text-tiny font-mono ${totalWeight === 100 ? 'text-success-400' : 'text-warning-400'}`}>
+                            {/* NOMBRE-NON-MONETAIRE : somme des pondérations configurées */}
+                            <span className={`text-tiny font-mono ${totalWeight === 100 ? 'text-succes-texte' : 'text-alerte-texte'}`}>
                                 Total : {totalWeight}%
                             </span>
                             <button
                                 type="button"
                                 onClick={resetWeights}
-                                className="text-tiny text-ink-400 hover:text-ink-200 px-2 py-0.5 rounded-sm transition-colors"
+                                className="touch-target min-h-11 text-tiny text-ink-300 hover:text-ink-50 px-2.5 py-1 rounded-lg border border-bordure bg-surface-douce transition-colors focus-ring"
                             >
                                 Réinitialiser
                             </button>
                         </div>
                     </div>
                     {metrics.map(m => (
-                        <div key={m.id} className="flex items-center gap-3">
-                            <label htmlFor={`hw-${m.id}`} className="text-tiny text-ink-300 w-40 shrink-0">{m.label}</label>
+                        <div key={m.id} className="flex items-center gap-2.5">
+                            <label htmlFor={`hw-${m.id}`} className="text-tiny text-ink-300 w-36 shrink-0">{m.label}</label>
                             <input
                                 id={`hw-${m.id}`}
                                 type="range"
@@ -253,14 +263,15 @@ export const HealthIndicator: React.FC<{ className?: string }> = ({ className = 
                                 step={5}
                                 value={weights[m.id]}
                                 onChange={e => handleWeightChange(m.id, Number(e.target.value))}
-                                className="flex-1 h-1.5 bg-black/40 rounded-full accent-primary cursor-pointer"
+                                className="flex-1 h-1.5 bg-surface-douce rounded-full accent-primary cursor-pointer"
                             />
+                            {/* NOMBRE-NON-MONETAIRE : poids configuré de la métrique */}
                             <span className="text-tiny font-mono text-ink-200 w-10 text-right tabular-nums">{weights[m.id]}%</span>
                         </div>
                     ))}
                     {totalWeight !== 100 && (
-                        <p className="text-tiny text-warning-400 italic mt-2">
-                            ⓘ La somme des poids n'est pas 100%, mais c'est OK : le score est normalisé automatiquement.
+                        <p className="text-tiny text-alerte-texte italic mt-2">
+                            ⓘ La somme des poids n&apos;est pas 100%, mais c&apos;est OK : le score est normalisé automatiquement.
                         </p>
                     )}
                 </div>

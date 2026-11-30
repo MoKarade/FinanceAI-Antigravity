@@ -26,6 +26,7 @@ import { DualKPIStat } from './budget/DualKPIStat';
 import { useBudgetPilotage, ChoixPeriode, NavigateurPeriode, ChoixPersonne, toLocalDateStr, type BudgetPilotage } from './budget/pilotage';
 import { CollapsibleSection } from './ui/CollapsibleSection';
 import { MonthlySpendingVsBudgetChart } from './dashboard/MonthlySpendingVsBudgetChart';
+import { HealthIndicator } from './dashboard/HealthIndicator';
 import { calculateFiscalReport } from '../utils/tax';
 import { MASKED_AMOUNT_LABEL } from '../utils/privacyAria';
 import { isCoupleMode } from '../services/couple/netWorthByOwner';
@@ -1273,6 +1274,10 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                 </div>
 
                 <div className="flex flex-col gap-5 min-w-0">
+                    {/* Score de santé financière unifié dans l'onglet principal Budget */}
+                    <div data-focus-section="sante">
+                        <HealthIndicator compact />
+                    </div>
                     {/* Phase D'.3 — Détail fiscal (fed + QC + RRQ + AE + RQAP) au lieu de la simple
                         soustraction Brut − Net. [S5-REFONTE-BUDGET] Liste des maquettes + barre visuelle. */}
                     <section aria-labelledby="sante-budget-titre" className="gf-terminal-card rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">

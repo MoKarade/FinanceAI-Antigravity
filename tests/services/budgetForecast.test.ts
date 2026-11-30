@@ -227,4 +227,74 @@ describe('budgetForecast — suivi des salaires et projections fin de mois', () 
         expect(forecast.projectedIncome).toBe(0);
         expect(forecast.projectedExpenses).toBe(0);
     });
+
+    it('paie hebdomadaire avec changement de libellé + ancien employeur inactif → attend 4 ou 5 paies (jamais 8)', () => {
+        // Bug signalé par Marc : plusieurs clés de libellé (« PAIE / EMPLOYEUR INC » puis « DEPOT DIRECT EMPLOYEUR »)
+        // + ancien employeur inactif depuis 3 mois ne doivent JAMAIS additionner 4 + 4 = 8 paies.
+        const txs: Transaction[] = [
+            // Ancien employeur arrêté en août
+            tx(1, '2026-07-10', 'ANCIENNE BOITE PAIE', 900, 'Salaire'),
+            tx(2, '2026-07-17', 'ANCIENNE BOITE PAIE', 900, 'Salaire'),
+            tx(3, '2026-08-07', 'ANCIENNE BOITE PAIE', 900, 'Salaire'),
+            tx(4, '2026-08-14', 'ANCIENNE BOITE PAIE', 900, 'Salaire'),
+            // Employeur actuel hebdo : libellé CSV puis libellé Fintable
+            tx(5, '2026-10-16', 'PAIE / MON EMPLOYEUR INC.', 1200, 'Salaire'),
+            tx(6, '2026-10-23', 'PAIE / MON EMPLOYEUR INC.', 1200, 'Salaire'),
+            tx(7, '2026-10-30', 'PAIE / MON EMPLOYEUR INC.', 1200, 'Salaire'),
+            tx(8, '2026-11-06', 'DEPOT DIRECT EMPLOYEUR MON', 1200, 'Salaire'),
+            tx(9, '2026-11-13', 'DEPOT DIRECT EMPLOYEUR MON', 1200, 'Salaire'),
+        ];
+
+        const forecast = computeMonthlyBudgetForecast({
+            transactions: txs,
+            budgetItems: [],
+            avg12ByItem: {},
+            actualsMap: {},
+            totalSpentCurrentMonth: 0,
+            currentIncomeBreakdown: { salary: 2400, refunds: 0, other: 0, total: 2400 },
+            pastAverages: { incomeAvg: 4800, salaryAvg: 4800, refundAvg: 0, otherAvg: 0, expenseAvgHorsComparaison: 2000, fullMonths: 4 },
+            refDate: new Date(2026, 10, 15, 12, 0),
+        });
+
+        expect(forecast.salaryTracking.cadenceLabel).toBe('Hebdomadaire');
+        expect(forecast.salaryTracking.streamsCount).toBe(1);
+        expect(forecast.salaryTracking.receivedCount).toBe(2);
+        expect(forecast.salaryTracking.expectedCount).toBe(4);
+        expect(forecast.salaryTracking.remainingCount).toBe(2);
+        expect(forecast.projectedIncome).toBe(4800);
+    });
+
+    it('fusionne 2 dépôts de paie du même jour (salaire + prime) en 1 seul événement et ignore une charge annuelle hors échéance', () => {
+        const txs: Transaction[] = [
+            tx(1, '2026-09-15', 'ALGO SERVICE DE PAIE', 2500, 'Salaire'),
+            tx(2, '2026-10-15', 'ALGO SERVICE DE PAIE', 2500, 'Salaire'),
+            tx(3, '2026-11-15', 'ALGO SERVICE DE PAIE', 2500, 'Salaire'),
+            tx(4, '2026-11-15', 'ALGO SERVICE DE PAIE', 300, 'Salaire'), // prime le même jour → 1 seule paie
+            // Charge annuelle payée en mars (pas due en novembre)
+            tx(5, '2026-03-10', 'ASSURANCE ANNUELLE', -1200, 'Assurances'),
+            // Dépense sporadique (1 seul mois sur 3 pleins)
+            tx(6, '2026-08-12', 'AIR TRANSAT', -1800, 'Voyages'),
+        ];
+
+        const items: BudgetCategory[] = [
+            { id: 'ass1', name: 'Assurances', target: 1200, frequency: 'Yearly', type: 'Commun', nature: 'Besoin' },
+            { id: 'voy1', name: 'Voyages', target: 600, frequency: 'Monthly', type: 'Commun', nature: 'Envie' },
+        ];
+
+        const forecast = computeMonthlyBudgetForecast({
+            transactions: txs,
+            budgetItems: items,
+            avg12ByItem: { Assurances: 150, Voyages: 225 },
+            actualsMap: { Assurances: 0, Voyages: 0 },
+            totalSpentCurrentMonth: 0,
+            currentIncomeBreakdown: { salary: 2800, refunds: 0, other: 0, total: 2800 },
+            pastAverages: { incomeAvg: 2500, salaryAvg: 2500, refundAvg: 0, otherAvg: 0, expenseAvgHorsComparaison: 500, fullMonths: 8 },
+            refDate: new Date(2026, 10, 16, 12, 0),
+        });
+
+        expect(forecast.salaryTracking.receivedCount).toBe(1);
+        expect(forecast.salaryTracking.expectedCount).toBe(1);
+        expect(forecast.fixedRemaining).toBe(0); // Assurance annuelle hors mois d'échéance = 0 $
+        expect(forecast.variableRemaining).toBeLessThan(20); // Voyages sporadique fortement amorti
+    });
 });

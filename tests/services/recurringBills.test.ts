@@ -1,0 +1,127 @@
+import { describe, it, expect } from 'vitest';
+import {
+    computeRecurringBillMonthSummary,
+    detectRecurringBills,
+    occurrencesInCalendarMonth,
+} from '../../services/recurringBills';
+import type { Transaction } from '../../types';
+
+const tx = (
+    id: number,
+    date: string,
+    payee: string,
+    amount: number,
+    category: string,
+): Transaction =>
+    ({
+        id,
+        date,
+        payee,
+        amount,
+        category,
+        status: 'processed',
+        isTransfer: false,
+        isDuplicate: false,
+    }) as Transaction;
+
+describe('recurringBills — détection précise des charges fixes et abonnements', () => {
+    it('détecte les 5 cadences (mensuel, aux 2 semaines, hebdo, trimestriel, annuel)', () => {
+        const refDate = new Date(2026, 10, 15, 12, 0); // 15 nov 2026
+        const txs: Transaction[] = [
+            // Mensuel : Netflix
+            tx(1, '2026-09-10', 'NETFLIX.COM', -18.99, 'Abonnements'),
+            tx(2, '2026-10-10', 'NETFLIX.COM', -18.99, 'Abonnements'),
+            tx(3, '2026-11-10', 'NETFLIX.COM', -18.99, 'Abonnements'),
+            // Aux 2 semaines : prêt auto
+            tx(4, '2026-10-08', 'FINANCEMENT AUTO', -240, 'Auto'),
+            tx(5, '2026-10-22', 'FINANCEMENT AUTO', -240, 'Auto'),
+            tx(6, '2026-11-05', 'FINANCEMENT AUTO', -240, 'Auto'),
+            // Hebdo : garderie
+            tx(7, '2026-10-23', 'GARDERIE SOLEIL', -95, 'Garderie'),
+            tx(8, '2026-10-30', 'GARDERIE SOLEIL', -95, 'Garderie'),
+            tx(9, '2026-11-06', 'GARDERIE SOLEIL', -95, 'Garderie'),
+            tx(10, '2026-11-13', 'GARDERIE SOLEIL', -95, 'Garderie'),
+            // Trimestriel : taxes eau (août et nov)
+            tx(11, '2026-08-20', 'TAXE MUNICIPALE TRIM', -420, 'Logement'),
+            tx(12, '2026-11-20', 'TAXE MUNICIPALE TRIM', -420, 'Logement'),
+            // Annuel : CAA
+            tx(13, '2025-11-25', 'CAA QUEBEC', -140, 'Assurances'),
+            tx(14, '2026-11-25', 'CAA QUEBEC', -140, 'Assurances'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        const byName = (prefix: string) => bills.find((b) => b.payee.startsWith(prefix))!;
+
+        const netflix = byName('NETFLIX');
+        expect(netflix.cadence).toBe('monthly');
+        expect(netflix.kind).toBe('abonnement');
+        expect(netflix.paidThisMonth).toBe(true);
+        expect(netflix.yearlyCost).toBeCloseTo(18.99 * 12, 1);
+
+        const auto = byName('FINANCEMENT');
+        expect(auto.cadence).toBe('biweekly');
+        expect(auto.kind).toBe('fixe');
+        expect(auto.occurrencesPaidThisMonth).toBe(1);
+        expect(auto.occurrencesExpectedThisMonth).toBe(2);
+        expect(auto.remainingThisMonthAmount).toBe(240);
+        expect(auto.nextDueDateIso).toBe('2026-11-19');
+
+        const garderie = byName('GARDERIE');
+        expect(garderie.cadence).toBe('weekly');
+        expect(garderie.kind).toBe('fixe');
+        expect(garderie.occurrencesPaidThisMonth).toBe(2);
+        expect(garderie.occurrencesExpectedThisMonth).toBe(4);
+        expect(garderie.remainingThisMonthAmount).toBe(190);
+
+        const trim = byName('TAXE MUNICIPALE');
+        expect(trim.cadence).toBe('quarterly');
+        expect(trim.yearlyCost).toBeCloseTo(420 * 4, 1);
+
+        const caa = byName('CAA QUEBEC');
+        expect(caa.cadence).toBe('yearly');
+        expect(caa.yearlyCost).toBe(140);
+        expect(occurrencesInCalendarMonth(caa, 2026, 10)).toEqual([25]); // novembre = index 10
+        expect(occurrencesInCalendarMonth(caa, 2026, 9)).toEqual([]);    // octobre : hors échéance
+    });
+
+    it('accepte les services publics à montant variable saisonnier (Hydro-Québec ±35 %)', () => {
+        const refDate = new Date(2026, 10, 20, 12, 0);
+        const txs: Transaction[] = [
+            tx(1, '2026-08-25', 'HYDRO-QUEBEC', -90, 'Logement'),
+            tx(2, '2026-09-25', 'HYDRO-QUEBEC', -110, 'Logement'),
+            tx(3, '2026-10-25', 'HYDRO-QUEBEC', -145, 'Logement'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        expect(bills).toHaveLength(1);
+        expect(bills[0].kind).toBe('fixe');
+        expect(bills[0].paidThisMonth).toBe(false);
+        expect(bills[0].remainingThisMonthAmount).toBe(110);
+        expect(bills[0].nextDueDateIso).toBe('2026-11-25');
+    });
+
+    it('écarte un abonnement annulé/inactif et résume le payé vs reste du mois', () => {
+        const refDate = new Date(2026, 10, 15, 12, 0);
+        const txs: Transaction[] = [
+            // Annulé (dernier débit en août, > 65 jours avant le 15 nov)
+            tx(1, '2026-07-05', 'ANCIEN GYM', -50, 'Santé'),
+            tx(2, '2026-08-05', 'ANCIEN GYM', -50, 'Santé'),
+            // Actif déjà payé ce mois-ci
+            tx(3, '2026-10-02', 'BELL MOBILITE', -75, 'Abonnements'),
+            tx(4, '2026-11-02', 'BELL MOBILITE', -75, 'Abonnements'),
+            // Actif encore à passer le 28
+            tx(5, '2026-09-28', 'ASSURANCE AUTO', -120, 'Assurances'),
+            tx(6, '2026-10-28', 'ASSURANCE AUTO', -120, 'Assurances'),
+        ];
+
+        const bills = detectRecurringBills(txs, refDate);
+        expect(bills.find((b) => b.payee === 'ANCIEN GYM')).toBeUndefined();
+        expect(bills).toHaveLength(2);
+
+        const summary = computeRecurringBillMonthSummary(bills, txs, refDate);
+        expect(summary.paidThisMonthTotal).toBe(75);
+        expect(summary.remainingThisMonthTotal).toBe(120);
+        expect(summary.fixedMonthlyTotal).toBe(120);
+        expect(summary.subscriptionsMonthlyTotal).toBe(75);
+    });
+});

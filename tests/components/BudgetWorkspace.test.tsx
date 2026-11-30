@@ -4,8 +4,8 @@
  * Verrouille :
  *   - l'en-tête de PAGE : h1 = TAB_LABELS[Tab.BUDGET] (cohérence des destinations — le seul
  *     h1 de la page, quel que soit le sous-onglet actif ; Budget n'en rend plus),
- *   - les trois sous-onglets (Budget / Charges fixes & Abos / Santé — [NAV-REMOVE-OBJECTIFS-TAB]
- *     a retiré « Objectifs » du produit, décision Marc 2026-08-27),
+ *   - les deux sous-onglets (Budget / Charges fixes et abonnements — Santé étant désormais intégré
+ *     dans l'onglet principal Budget),
  *   - la consommation du deep-link `pendingFocus` (« Voir les transactions » inverse :
  *     Transactions → `poste:<nom>` atterrit sur le sous-onglet Budget).
  */
@@ -77,10 +77,10 @@ describe('[REFONTE-NAV-L5] BudgetWorkspace — en-tête de page et sous-onglets'
         expect(h1s[0].textContent).toBe(TAB_LABELS[Tab.BUDGET]);
     });
 
-    it('rend les trois sous-onglets, Budget sélectionné par défaut', () => {
+    it('rend les deux sous-onglets, Budget sélectionné par défaut', () => {
         render(<BudgetWorkspace {...baseProps} />);
         const tabs = screen.getAllByRole('tab');
-        expect(tabs.map(t => t.textContent)).toEqual(['Budget', 'Charges fixes et abonnements', 'Santé']);
+        expect(tabs.map(t => t.textContent)).toEqual(['Budget', 'Charges fixes et abonnements']);
         expect(screen.getByRole('tab', { name: 'Budget' }).getAttribute('aria-selected')).toBe('true');
     });
 });
@@ -95,13 +95,12 @@ describe('[REFONTE-NAV-L5] BudgetWorkspace — deep-link pendingFocus', () => {
         expect(useFinanceStore.getState().pendingFocus).toBeNull();
     });
 
-    it('section `sante` → atterrit sur le sous-onglet Santé (discriminant : défaut = Budget)', () => {
+    it('section `sante` → atterrit sur l’onglet principal Budget (Santé y est intégré) et consomme le focus', () => {
         useFinanceStore.setState({
             pendingFocus: { tab: Tab.BUDGET, section: 'sante', expiresAt: Date.now() + 5000 },
         });
         render(<BudgetWorkspace {...baseProps} />);
-        expect(screen.getByRole('tab', { name: 'Santé' }).getAttribute('aria-selected')).toBe('true');
-        expect(screen.getByRole('tab', { name: 'Budget' }).getAttribute('aria-selected')).toBe('false');
+        expect(screen.getByRole('tab', { name: 'Budget' }).getAttribute('aria-selected')).toBe('true');
         // one-shot : le focus est consommé
         expect(useFinanceStore.getState().pendingFocus).toBeNull();
     });
