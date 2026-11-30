@@ -40,20 +40,17 @@ describe('[TX-INTERAC-REMBOURSEMENT] un Interac REÇU importé est un crédit, p
         expect(spendAmountOf(recu)).toBe(-300); // vient EN DÉDUCTION du poste
     });
 
-    it('le revenu réel du Budget ne contient que la paie : 5 000 $, pas 5 300 $', () => {
-        // Avant la règle, l'Interac reçu tombait en « Revenus divers » → +300 $ de faux revenu, soit
-        // 5,7 % du revenu de ce mois (mesuré sur cette fixture).
-        expect(computeIncomeBreakdown(importer())).toEqual({ salary: 5000, other: 0, total: 5000 });
+    it('le revenu réel du Budget inclut la paie et les remboursements : 5 300 $ (ventilés)', () => {
+        expect(computeIncomeBreakdown(importer())).toEqual({ salary: 5000, refunds: 300, other: 0, total: 5300 });
     });
 
-    it('les moyennes mensuelles : revenu 5 000 $, dépenses 350 $ — le crédit ne réduit QUE son poste', () => {
+    it('les moyennes mensuelles : revenu 5 300 $, dépenses 350 $ — sans double-comptage', () => {
         const avg = computeMonthlyActualAverages(importer(), new Date('2026-06-15T12:00:00Z'));
         expect(avg.fullMonths).toBe(1);
-        expect(avg.incomeAvg).toBe(5000);
+        expect(avg.incomeAvg).toBe(5300);
+        expect(avg.refundAvg).toBe(300);
         expect(avg.otherAvg).toBe(0);
-        // 200 (épicerie) + 150 (Interac ENVOYÉ → « Autre », une vraie dépense). Le crédit de 300 $ ne
-        // touche que le poste « Remboursement », plancher 0 : il n'efface pas l'épicerie
-        // (règle [TX-INTERAC-BUDGET] de `computeMonthlyActualAverages`).
+        // 200 (épicerie) + 150 (Interac ENVOYÉ) = 350 $, le remboursement +300 compte côté revenu.
         expect(avg.expenseAvg).toBe(350);
     });
 

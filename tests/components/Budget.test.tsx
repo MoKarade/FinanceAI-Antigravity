@@ -196,8 +196,7 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(text).not.toContain('du couple');     // mais pas la variante couple
     });
 
-    it('[BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] le grand livre et le KPI Revenus disent le MÊME revenu ; les autres entrées sont nommées', () => {
-        // Décision Marc 2026-09-05 (2b). Avant : KPI 6 000 $ et « Total revenus » 6 700 $ sur le même écran.
+    it('[BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] le grand livre et le KPI Revenus incluent tous les positifs (salaire + retours + non classés) au même total', () => {
         const now = new Date();
         const iso = (d: Date) => d.toISOString().split('T')[0];
         const curDate = iso(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -214,13 +213,11 @@ describe('Budget — refonte UI (Phase C3)', () => {
             expect(th, `ligne « ${texte} » introuvable`).toBeTruthy();
             return th!.closest('tr') as HTMLElement;
         };
-        // Le KPI Revenus (tuile) et le « Total revenus » du grand livre : le même 6 000 $.
+        // Le KPI Revenus (tuile) et le « Total revenus » du grand livre disent tous deux 6 700 $.
         const kpiReel = tuileKpi(container, 'Revenus').querySelector('[data-kpi-reel]') as HTMLElement;
-        expect(norm(kpiReel.textContent)).toContain(norm(formatCAD(6000)));
-        expect(norm(rowByHeader('Total revenus').textContent)).toContain(norm(formatCAD(6000)));
-        expect(norm(rowByHeader('Total revenus').textContent)).not.toContain(norm(formatCAD(6700)));
-        // Les 700 $ ne sont pas perdus : nommés, ligne par ligne, et totalisés à part.
-        expect(norm(rowByHeader('Total entrées hors revenu').textContent)).toContain(norm(formatCAD(700)));
+        expect(norm(kpiReel.textContent)).toContain(norm(formatCAD(6700)));
+        expect(norm(rowByHeader('Total revenus').textContent)).toContain(norm(formatCAD(6700)));
+        expect(norm(rowByHeader('Salaire').textContent)).toContain(norm(formatCAD(6000)));
         expect(norm(rowByHeader('Magasinage').textContent)).toContain(norm(formatCAD(200)));
         expect(norm(rowByHeader('Non classées').textContent)).toContain(norm(formatCAD(500)));
     });
@@ -299,28 +296,26 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(within(row()).getByText(cad(123 * 12))).toBeInTheDocument();
     });
 
-    it('[BUDGET-INCOME-REAL] Revenus = vraies transactions salaire+divers (pas les positifs non-revenu), avec ventilation', () => {
-        // Bug Marc 2026-07-16 : le revenu doit venir des vraies rentrées (paie + revenus divers),
-        // ventilé, et NE PAS compter un positif non-revenu (remboursement). Discriminant : l'ancien code
-        // sommait TOUS les positifs → 2600 ; le fix restreint aux catégories de revenu → 2500.
+    it('[BUDGET-INCOME-REAL] Revenus = toutes les rentrées (salaire + remboursements + autres), avec ventilation', () => {
         const now = new Date();
         const cur = new Date(now.getFullYear(), now.getMonth(), 3).toISOString().split('T')[0];
         const tx = (id: string, amount: number, category: string): Transaction =>
             ({ id, date: cur, payee: 'X', amount, category } as unknown as Transaction);
         const transactions = [
             tx('s1', 2000, 'Salaire'),         // paie
-            tx('d1', 500, 'Revenus divers'),   // divers
-            tx('r1', 100, 'Remboursement'),    // positif MAIS pas un revenu → NE doit PAS compter
+            tx('d1', 500, 'Revenus divers'),   // autres
+            tx('r1', 100, 'Remboursement'),    // remboursement → inclus dans Revenus
             tx('e1', -300, 'Restaurants'),     // dépense
         ];
         const { container } = render(<Budget {...baseProps} transactions={transactions} />);
 
         const tile = tuileKpi(container, 'Revenus');
         const reel = (tile.querySelector('[data-kpi-reel]') as HTMLElement).textContent?.replace(/[^\d]/g, '');
-        expect(reel).toBe('2500'); // 2000 + 500, PAS 2600 (remboursement exclu)
-        // Ventilation salaire / divers visible
+        expect(reel).toBe('2600'); // 2000 + 500 + 100
+        // Ventilation Salaire / Remb. / Autres visible
         expect(tile.textContent).toMatch(/Salaire/);
-        expect(tile.textContent).toMatch(/Divers/);
+        expect(tile.textContent).toMatch(/Remb\./);
+        expect(tile.textContent).toMatch(/Autres/);
     });
 
     // [BUDGET-INCOME-WINDOW-UTC-OFFBYONE] `incomeBreakdown` comparait `new Date(t.date)` (ancré UTC

@@ -30,10 +30,7 @@ describe('buildFinancialSnapshot', () => {
         expect(snap.coupleMode).toBe(true);
     });
 
-    it('[INCOME-3WAY-SPLIT] revenu = moyenne RÉELLE des transactions (même base que Budget), PAS le salaire d\'onboarding', () => {
-        // Discriminant : l'ancien code rendait Σ netSalary (4000 ici) quel que soit le réel des
-        // transactions. Désormais : mois pleins présents → moyenne des catégories de revenu
-        // (2000 + 300 = 2300 sur 1 mois plein), provenance étiquetée 'transactions'.
+    it('[INCOME-3WAY-SPLIT] revenu = moyenne RÉELLE des transactions (tous positifs hors transferts : salaire + divers + remboursements), PAS le salaire d\'onboarding', () => {
         const base = state('karim-immigre');
         const now = new Date();
         const d = new Date(now.getFullYear(), now.getMonth() - 1, 10).toISOString().split('T')[0];
@@ -41,11 +38,11 @@ describe('buildFinancialSnapshot', () => {
         base.transactions = [
             { id: -101, date: d, payee: 'EMPLOYEUR', amount: 2000, category: 'Salaire', accountName: 'Desjardins', status: 'processed', isTransfer: false, isDuplicate: false },
             { id: -102, date: d, payee: 'Interac', amount: 300, category: 'Revenus divers', accountName: 'Desjardins', status: 'processed', isTransfer: false, isDuplicate: false },
-            // positif NON-revenu → exclu
+            // remboursement reçu → inclus dans le revenu réel
             { id: -103, date: d, payee: 'Magasin', amount: 500, category: 'Remboursement', accountName: 'Desjardins', status: 'processed', isTransfer: false, isDuplicate: false },
         ];
         const snap = buildFinancialSnapshot(base, null);
-        expect(snap.monthlyIncome).toBe(2300);           // réel, remboursement exclu — PAS 4000 ni 2800
+        expect(snap.monthlyIncome).toBe(2800);           // 2000 + 300 + 500 (tous les revenus réels, PAS 4000)
         expect(snap.monthlyIncomeSource).toBe('transactions');
     });
 

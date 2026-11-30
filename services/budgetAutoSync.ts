@@ -4,10 +4,10 @@
 // réelles, détecter les postes manuels qui ont dérivé de la moyenne réelle et les réaligner en 1 clic.
 
 import type { BudgetCategory, CategorizationRule, Transaction } from '../types';
-import { classifyIncomeTransaction, syncBudgetWithTransactionCategories } from '../utils/budgetSync';
+import { syncBudgetWithTransactionCategories } from '../utils/budgetSync';
 import { isSavingsNature } from '../utils/budget';
-import { isCreditBack, isTransferOrVirement } from '../utils/spendRules';
-import { categoryKey, isUncategorizedCategory } from './import/categoryRules';
+import { isTransferOrVirement } from '../utils/spendRules';
+import { categoryKey, isUncategorizedCategory, ruleCategorize } from './import/categoryRules';
 import { extractRulePattern } from './transactions/smartCategorize';
 
 const EXCLUDED_TRANSFER_NAMES = new Set(['Transfert', 'Virement', 'Virements']);
@@ -188,9 +188,8 @@ function isUnclassifiedPositiveDeposit(t: Transaction): boolean {
         && !t.isTransfer
         && !isTransferOrVirement(t)
         && !t.isDuplicate
-        && classifyIncomeTransaction(t) === null
-        && !isCreditBack(t)
         && isUncategorizedCategory(t.category)
+        && ruleCategorize(t.payee ?? '') === null
     );
 }
 
@@ -249,15 +248,15 @@ export function findUnclassifiedPositiveDeposits(
 }
 
 /**
- * Reclasse en 1 clic tous les dépôts positifs non classés d'un même payeur en `Salaire` ou `Revenus divers`
- * et enregistre une règle permanente (sans doublon) pour les prochains relevés et synchronisations.
+ * Reclasse en 1 clic tous les dépôts positifs non classés d'un même payeur en `Salaire`,
+ * `Remboursement` ou `Revenus divers` et enregistre une règle permanente (sans doublon).
  */
 export function reclassifyDepositsAsIncome(
     transactions: readonly Transaction[],
     categorizationRules: readonly CategorizationRule[],
     payeeKey: string,
     payeeLabel: string,
-    targetCategory: 'Salaire' | 'Revenus divers',
+    targetCategory: 'Salaire' | 'Remboursement' | 'Revenus divers',
 ): {
     transactions: Transaction[];
     categorizationRules: CategorizationRule[];

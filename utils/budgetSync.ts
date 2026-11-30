@@ -14,8 +14,6 @@ import { matchTransactionToCategory, matchCategoryToName } from './budget';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from '../services/import/categoryRules';
 // Règles de dépense PARTAGÉES (module neutre : évite le cycle budgetSync ↔ budget).
 import {
-    CREDIT_BACK_CATEGORIES,
-    isCreditBack,
     isSpend,
     spendAmountOf,
     isHorsComparaisonBudget,
@@ -25,13 +23,12 @@ import {
 
 
 /**
- * Catégories de REVENU réel (transactions positives) — la SOURCE DE VÉRITÉ du revenu affiché au Budget,
- * à la place du salaire saisi à l'onboarding (`config.users[].netSalary`) qui ne correspond pas à ce que
- * l'utilisateur reçoit vraiment (demande Marc 2026-07-16 : « le revenu doit correspondre à ma paie réelle
- * / mes fiches de paie, pas au chiffre d'onboarding », séparé en Salaire vs Revenus divers). On NE compte
- * PAS les autres positifs (remboursements, retours d'investissement…) comme du revenu de budget.
+ * Catégories canoniques de REVENU dans le grand livre :
+ * depuis l'adaptation Budget « tous revenus », TOUTE entrée d'argent positive (hors transferts
+ * internes et doublons) compte dans le revenu du Budget — salaires, remboursements et autres
+ * entrées (revenus divers, retours marchands, dividendes, dépôts non classés…).
  */
-const INCOME_CATEGORIES = { salary: 'Salaire', other: 'Revenus divers' } as const;
+const INCOME_CATEGORIES = { salary: 'Salaire', refund: 'Remboursement', other: 'Revenus divers' } as const;
 
 const SALARY_CATEGORY_ALIASES = new Set([
     'salaire',
@@ -46,56 +43,48 @@ const SALARY_CATEGORY_ALIASES = new Set([
     'remuneration',
 ]);
 
-const OTHER_INCOME_CATEGORY_ALIASES = new Set([
-    'revenus divers',
-    'revenu divers',
-    'revenu',
-    'revenus',
-    'autres revenus',
-    'income',
-    'other income',
-    'general income',
-    'depot direct',
-    'direct deposit',
-    'dividende',
-    'dividendes',
-    'interet',
-    'interets',
-    'interest',
-    'allocation',
-    'allocations',
+const REFUND_CATEGORY_ALIASES = new Set([
+    'remboursement',
+    'remboursements',
+    'refund',
+    'refunds',
+    'reimbursement',
+    'retour',
+    'retours',
 ]);
 
 /**
- * Détermine si une transaction est une vraie rentrée de revenu (`'salary'` ou `'other'`), ou `null`.
- * Accepte les alias de catégories FR/EN et rattrape les dépôts encore non classés dont le libellé
- * prouve un salaire ou un revenu divers par les règles déterministes.
+ * Classe toute entrée d'argent positive (hors transferts et doublons) en `'salary'`, `'refund'`
+ * ou `'other'`, ou `null` si ce n'est pas une rentrée réelle.
  */
-export function classifyIncomeTransaction(t: Transaction): 'salary' | 'other' | null {
+export function classifyIncomeTransaction(t: Transaction): 'salary' | 'refund' | 'other' | null {
     if (!Number.isFinite(t.amount) || t.amount <= 0 || t.isTransfer || isTransferOrVirement(t) || t.isDuplicate) {
         return null;
     }
     const key = categoryKey(t.category ?? '');
     if (SALARY_CATEGORY_ALIASES.has(key)) return 'salary';
-    if (OTHER_INCOME_CATEGORY_ALIASES.has(key)) return 'other';
+    if (REFUND_CATEGORY_ALIASES.has(key)) return 'refund';
     if (isUncategorizedCategory(t.category)) {
         const ruled = ruleCategorize(t.payee ?? '');
         if (ruled === INCOME_CATEGORIES.salary) return 'salary';
-        if (ruled === INCOME_CATEGORIES.other) return 'other';
+        if (ruled === INCOME_CATEGORIES.refund) return 'refund';
+        return 'other';
     }
-    return null;
+    return 'other';
 }
 
-/** Ventilation du revenu réel (positif) d'un ensemble de transactions : salaire vs divers vs total. */
-export function computeIncomeBreakdown(transactions: Transaction[]): { salary: number; other: number; total: number } {
+/** Ventilation du revenu réel (positif) d'un ensemble de transactions : salaire, remboursements, autres, total. */
+export function computeIncomeBreakdown(transactions: Transaction[]): { salary: number; refunds: number; other: number; total: number } {
     let salary = 0;
+    let refunds = 0;
     let other = 0;
     for (const t of transactions) {
         const kind = classifyIncomeTransaction(t);
         if (kind === 'salary') salary += t.amount;
+        else if (kind === 'refund') refunds += t.amount;
         else if (kind === 'other') other += t.amount;
     }
-    return { salary, other, total: salary + other };
+    return { salary, refunds, other, total: salary + refunds + other };
 }
 
 /** Nature par défaut d'une catégorie créée automatiquement (heuristique QC). */
@@ -178,8 +167,8 @@ export const historicalMonthlyAverage = (
 
 /**
  * Moyennes mensuelles GLOBALES sur tout le passé (mois pleins) : dépenses + revenu VENTILÉ (salaire /
- * divers). `incomeAvg = salaryAvg + otherAvg`. Le revenu est restreint aux catégories de revenu réel
- * (`isIncome`) — plus l'ancien « tout positif » qui comptait remboursements/retours comme du revenu.
+ * remboursements / autres). `incomeAvg = salaryAvg + refundAvg + otherAvg`. Toute entrée positive
+ * (hors transferts internes et doublons) entre dans le revenu, sans double-déduction sur les dépenses.
  */
 export function computeMonthlyActualAverages(
     transactions: Transaction[],
@@ -195,56 +184,43 @@ export function computeMonthlyActualAverages(
     expenseAvgHorsComparaison: number;
     /** Moyenne mensuelle de ce qui est exclu (pour le DIRE à l'écran). */
     horsComparaisonAvg: number;
-    incomeAvg: number; salaryAvg: number; otherAvg: number; fullMonths: number;
+    incomeAvg: number; salaryAvg: number; refundAvg: number; otherAvg: number; fullMonths: number;
 } {
     const months = fullHistoryMonths(transactions, ref);
-    if (months.length === 0) return { expenseAvg: 0, expenseAvgHorsComparaison: 0, horsComparaisonAvg: 0, incomeAvg: 0, salaryAvg: 0, otherAvg: 0, fullMonths: 0 };
+    if (months.length === 0) return { expenseAvg: 0, expenseAvgHorsComparaison: 0, horsComparaisonAvg: 0, incomeAvg: 0, salaryAvg: 0, refundAvg: 0, otherAvg: 0, fullMonths: 0 };
     const inWindow = new Set(months);
     let expense = 0;
     let horsComparaison = 0;
     let salary = 0;
+    let refunds = 0;
     let other = 0;
-    // [TX-INTERAC-BUDGET] Sorties et crédits des catégories « à crédit », comptés À PART : un crédit
-    // ne réduit QUE son propre poste. Le soustraire du total global éroderait les dépenses d'AUTRES
-    // catégories — mesuré par `dataAwareTools` : un remboursement reçu de 500 $ sans sortie
-    // correspondante dans la fenêtre effaçait 400 $ de restaurants bien réels.
-    const creditCatSpend = new Map<string, number>();
-    const creditCatCredit = new Map<string, number>();
-    const bump = (m: Map<string, number>, k: string, v: number): void => { m.set(k, (m.get(k) ?? 0) + v); };
     for (const t of transactions) {
         if (t.isTransfer || isTransferOrVirement(t) || t.isDuplicate) continue;
         const m = t.date?.slice(0, 7) ?? '';
         if (!inWindow.has(m)) continue;
-        const cat = t.category ?? '';
         if (t.amount < 0) {
-            if (CREDIT_BACK_CATEGORIES.has(cat)) bump(creditCatSpend, cat, Math.abs(t.amount));
-            else {
-                expense += Math.abs(t.amount);
-                // [BUDGET-IMPOTS-HORS-COMPARAISON] Comptée dans `expense` (assiette complète) ET à part,
-                // pour dériver l'assiette « hors comparaison » de la MÊME boucle — jamais deux lectures.
-                if (isHorsComparaisonBudget(t)) horsComparaison += Math.abs(t.amount);
-            }
+            expense += Math.abs(t.amount);
+            // [BUDGET-IMPOTS-HORS-COMPARAISON] Comptée dans `expense` (assiette complète) ET à part,
+            // pour dériver l'assiette « hors comparaison » de la MÊME boucle — jamais deux lectures.
+            if (isHorsComparaisonBudget(t)) horsComparaison += Math.abs(t.amount);
             continue;
         }
-        if (isCreditBack(t)) { bump(creditCatCredit, cat, t.amount); continue; }
         const incomeKind = classifyIncomeTransaction(t);
         if (incomeKind === 'salary') salary += t.amount;
+        else if (incomeKind === 'refund') refunds += t.amount;
         else if (incomeKind === 'other') other += t.amount;
     }
-    // Contribution NETTE de chaque catégorie à crédit, plancher 0 (mêmes bornes que
-    // `historicalMonthlyAverage` → le total global et la somme des postes restent cohérents).
-    for (const [cat, spent] of creditCatSpend) {
-        expense += Math.max(0, spent - (creditCatCredit.get(cat) ?? 0));
-    }
     const salaryAvg = Math.round(salary / months.length);
+    const refundAvg = Math.round(refunds / months.length);
     const otherAvg = Math.round(other / months.length);
     const horsComparaisonAvg = Math.round(horsComparaison / months.length);
     return {
         expenseAvg: Math.max(0, Math.round(expense / months.length)),
         expenseAvgHorsComparaison: Math.max(0, Math.round((expense - horsComparaison) / months.length)),
         horsComparaisonAvg,
-        incomeAvg: salaryAvg + otherAvg,
+        incomeAvg: salaryAvg + refundAvg + otherAvg,
         salaryAvg,
+        refundAvg,
         otherAvg,
         fullMonths: months.length,
     };
@@ -448,19 +424,18 @@ export function buildMonthlyLedger(
             if (!expense.has(cat)) expense.set(cat, months.map(() => 0));
             expense.get(cat)![mi] += Math.abs(t.amount);
         } else if (t.amount > 0) {
-            // [BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] Revenu = `classifyIncomeTransaction` (source
-            // unique, celle du KPI) ; le reste est EXCLU du revenu ET montré sous son nom.
+            // Tous les positifs (hors transferts/doublons) comptent dans le revenu du grand livre,
+            // alignés à l'identique sur `computeIncomeBreakdown`.
             const incomeKind = classifyIncomeTransaction(t);
             if (incomeKind !== null) {
-                const incomeCat = incomeKind === 'salary' ? INCOME_CATEGORIES.salary : INCOME_CATEGORIES.other;
+                const incomeCat = incomeKind === 'salary'
+                    ? INCOME_CATEGORIES.salary
+                    : incomeKind === 'refund'
+                        ? INCOME_CATEGORIES.refund
+                        : (INCOME_STATUS_CATEGORIES.has(effectiveCat ?? '') ? 'Non classées' : effectiveCat);
                 totalIncomeByMonth[mi] += t.amount;
                 if (!income.has(incomeCat)) income.set(incomeCat, months.map(() => 0));
                 income.get(incomeCat)![mi] += t.amount;
-            } else {
-                entreesHorsRevenuByMonth[mi] += t.amount;
-                const cat = INCOME_STATUS_CATEGORIES.has(effectiveCat ?? '') ? 'Non classées' : effectiveCat;
-                if (!horsRevenu.has(cat)) horsRevenu.set(cat, months.map(() => 0));
-                horsRevenu.get(cat)![mi] += t.amount;
             }
         }
     }

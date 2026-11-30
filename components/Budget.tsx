@@ -520,26 +520,33 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
     const incomeNote = useMemo(() => {
         if (totalActualIncomeDisplay > 0) {
-            return incomeBreakdown.other > 0
-                ? <>Salaire <PrivateAmount>{formatCAD(incomeBreakdown.salary)}</PrivateAmount> · Divers <PrivateAmount>{formatCAD(incomeBreakdown.other)}</PrivateAmount></>
+            if (incomeBreakdown.refunds === 0 && incomeBreakdown.other === 0) return undefined;
+            const parts: React.ReactNode[] = [];
+            if (incomeBreakdown.salary > 0) {
+                parts.push(<React.Fragment key="sal">Salaire <PrivateAmount>{formatCAD(incomeBreakdown.salary)}</PrivateAmount></React.Fragment>);
+            }
+            if (incomeBreakdown.refunds > 0) {
+                parts.push(<React.Fragment key="remb">Remb. <PrivateAmount>{formatCAD(incomeBreakdown.refunds)}</PrivateAmount></React.Fragment>);
+            }
+            if (incomeBreakdown.other > 0) {
+                parts.push(<React.Fragment key="aut">Autres <PrivateAmount>{formatCAD(incomeBreakdown.other)}</PrivateAmount></React.Fragment>);
+            }
+            return parts.length > 0
+                ? <>{parts.map((part, idx) => <React.Fragment key={idx}>{idx > 0 ? ' · ' : ''}{part}</React.Fragment>)}</>
                 : undefined;
         }
-        if (unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.totalAmount > 0) {
-            return <><PrivateAmount>{formatCAD(unclassifiedDeposits.totalAmount)}</PrivateAmount> d&apos;entrées non classées</>;
-        }
         if (pastAverages.incomeAvg > 0) {
-            return <>Aucune paie reçue sur cette période</>;
+            return <>Aucune entrée reçue sur cette période</>;
         }
         if (declaredNetDisplay > 0) {
-            return <>Aucune paie classée · Profil : <PrivateAmount>{formatCAD(declaredNetDisplay)}</PrivateAmount></>;
+            return <>Aucune entrée dans les transactions · Profil : <PrivateAmount>{formatCAD(declaredNetDisplay)}</PrivateAmount></>;
         }
         return undefined;
     }, [
         totalActualIncomeDisplay,
-        incomeBreakdown.other,
         incomeBreakdown.salary,
-        unclassifiedDeposits.scope,
-        unclassifiedDeposits.totalAmount,
+        incomeBreakdown.refunds,
+        incomeBreakdown.other,
         pastAverages.incomeAvg,
         declaredNetDisplay,
     ]);
@@ -965,7 +972,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     const handleReclassifyDepositGroup = (
         payeeKey: string,
         payeeLabel: string,
-        targetCategory: 'Salaire' | 'Revenus divers',
+        targetCategory: 'Salaire' | 'Remboursement' | 'Revenus divers',
     ) => {
         const existingRules = useFinanceStore.getState().categorizationRules ?? [];
         const res = reclassifyDepositsAsIncome(
@@ -1089,72 +1096,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                     barre="neutre"
                 />
             </div>
-
-            {/* Rattrapage en 1 clic quand des dépôts positifs non classés expliquent un revenu à 0 $ */}
-            {unclassifiedDeposits.groups.length > 0 && (totalActualIncomeDisplay === 0 || (pastAverages.incomeAvg === 0 && unclassifiedDeposits.scope === 'history')) && (
-                <section
-                    aria-label="Revenus à classer"
-                    className="rounded-2xl border border-alerte-texte/35 bg-alerte-fond/40 p-3.5 sm:p-4 flex flex-col gap-3"
-                >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                            <h2 className="text-body font-semibold text-alerte-texte">
-                                {/* NOMBRE-NON-MONETAIRE : nombre d'entrées bancaires non classées */}
-                                {unclassifiedDeposits.scope === 'period'
-                                    ? `${unclassifiedDeposits.totalCount} dépôt${unclassifiedDeposits.totalCount > 1 ? 's' : ''} non classé${unclassifiedDeposits.totalCount > 1 ? 's' : ''} sur cette période`
-                                    : `${unclassifiedDeposits.totalCount} dépôt${unclassifiedDeposits.totalCount > 1 ? 's' : ''} non classé${unclassifiedDeposits.totalCount > 1 ? 's' : ''} dans l’historique`}
-                            </h2>
-                            <p className="text-meta text-ink-300 mt-0.5">
-                                Total détecté : <PrivateAmount className="font-mono font-semibold text-ink-100">{formatCAD(unclassifiedDeposits.totalAmount)}</PrivateAmount>. Classe ta paie en 1 clic pour corriger tes revenus et mémoriser la règle.
-                            </p>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => navigateWithFocus(TabEnum.TRANSACTIONS)}
-                            className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-surface hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring shrink-0"
-                        >
-                            Voir dans Transactions
-                        </button>
-                    </div>
-                    <ul className="flex flex-col gap-2">
-                        {unclassifiedDeposits.groups.map((g) => (
-                            <li
-                                key={g.payeeKey || g.payeeLabel}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bordure bg-surface px-3 py-2"
-                            >
-                                <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                        <PrivateText quoi="marchand" className="text-body font-medium text-ink-100 break-words">
-                                            {g.payeeLabel}
-                                        </PrivateText>
-                                        <span className="text-tiny text-ink-400 font-mono">
-                                            {/* NOMBRE-NON-MONETAIRE : nombre d'occurrences d'un payeur */}
-                                            {g.count > 1 ? `(${g.count}×) · ` : ''}
-                                            <PrivateAmount className="font-semibold text-ink-100">{formatCAD(g.total)}</PrivateAmount>
-                                        </span>
-                                    </div>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                                    <button
-                                        type="button"
-                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Salaire')}
-                                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
-                                    >
-                                        Salaire
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Revenus divers')}
-                                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
-                                    >
-                                        Revenus divers
-                                    </button>
-                                </div>
-                            </li>
-                        ))}
-                    </ul>
-                </section>
-            )}
 
             {/* Graphique Recharts Dépenses mensuelles vs Budget cible (santé budgétaire) */}
             <MonthlySpendingVsBudgetChart
@@ -1466,7 +1407,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
                     {/* [PH4-A] Parité Budget ↔ Transactions : trous de rapprochement (règle unique
                         `matchTransactionToCategory`). Empty-state honnête si tout est rapproché. */}
-                    {(orphanCategories.length > 0 || itemsWithoutTransactions.length > 0) ? (
+                    {(orphanCategories.length > 0 || itemsWithoutTransactions.length > 0 || (unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.groups.length > 0)) ? (
                         <section aria-labelledby="parite-titre" className="gf-terminal-card rounded-2xl border border-warning-400/35 bg-alerte-fond/40 p-4 lg:p-5 flex flex-col gap-2.5">
                             <h2 id="parite-titre" className="sr-only">Parité Budget ↔ Transactions</h2>
                             {orphanCategories.length > 0 && (
@@ -1519,6 +1460,56 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                                         ))}
                                     </ul>
                                     <p className="text-meta text-ink-400">Aucune transaction (tout l&apos;historique) ne correspond à ce poste — nom différent des catégories de transactions, ou poste inutilisé&nbsp;? (l&apos;épargne par virement n&apos;est pas comptée ici)</p>
+                                </div>
+                            )}
+                            {unclassifiedDeposits.scope === 'period' && unclassifiedDeposits.groups.length > 0 && (
+                                <div className={`flex flex-col gap-2 ${(orphanCategories.length > 0 || itemsWithoutTransactions.length > 0) ? 'pt-2.5 border-t border-bordure' : ''}`}>
+                                    <h3 className="text-body font-semibold text-alerte-texte">
+                                        Entrées à préciser (déjà incluses dans tes revenus)
+                                    </h3>
+                                    <ul className="flex flex-col gap-2">
+                                        {unclassifiedDeposits.groups.map((g) => (
+                                            <li
+                                                key={g.payeeKey || g.payeeLabel}
+                                                className="flex flex-col gap-2 rounded-xl border border-bordure bg-surface px-3 py-2"
+                                            >
+                                                <div className="flex items-center justify-between gap-2 text-body">
+                                                    <PrivateText quoi="marchand" className="text-ink-100 break-words min-w-0 flex-1 font-medium">
+                                                        {g.payeeLabel}
+                                                    </PrivateText>
+                                                    <span className="font-mono text-ink-100 shrink-0">
+                                                        {/* NOMBRE-NON-MONETAIRE : nombre d'occurrences d'un payeur */}
+                                                        {g.count > 1 ? `(${g.count}×) · ` : ''}
+                                                        <PrivateAmount>{formatCAD(g.total)}</PrivateAmount>
+                                                    </span>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Salaire')}
+                                                        className="touch-target min-h-11 px-2.5 py-1 rounded-lg border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
+                                                    >
+                                                        Salaire
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Remboursement')}
+                                                        className="touch-target min-h-11 px-2.5 py-1 rounded-lg border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
+                                                    >
+                                                        Remboursement
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleReclassifyDepositGroup(g.payeeKey, g.payeeLabel, 'Revenus divers')}
+                                                        className="touch-target min-h-11 px-2.5 py-1 rounded-lg border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
+                                                    >
+                                                        Revenus divers
+                                                    </button>
+                                                </div>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <p className="text-meta text-ink-400">Ces entrées comptent déjà dans ton revenu réel : classe-les ici si tu veux préciser leur libellé dans la ventilation.</p>
                                 </div>
                             )}
                         </section>

@@ -304,7 +304,7 @@ describe('Lot 1 — get_tax_situation', () => {
         expect(real.fullMonths).toBeGreaterThanOrEqual(0);
     });
 
-    it('[TAX-MCP-INCOMEAVG-TEST] realMonthlyAverages.income = revenu RÉEL (catégories de revenu) — un positif non-revenu (remboursement) NE l\'inflate PAS', async () => {
+    it('[TAX-MCP-INCOMEAVG-TEST] realMonthlyAverages.income inclut salaire, revenus divers et remboursements reçus', async () => {
         const state = karimState();
         const now = new Date();
         const d = new Date(now.getFullYear(), now.getMonth() - 1, 10).toISOString().split('T')[0];
@@ -319,9 +319,9 @@ describe('Lot 1 — get_tax_situation', () => {
         const out = await callJson(getTaxSituationSpec, state, { year: 2026 });
         const real = out.realMonthlyAverages as Record<string, number>;
         expect(real.fullMonths).toBe(1);
-        expect(real.income).toBe(2300);
+        expect(real.income).toBe(2800);
         expect(real.expenses).toBe(400);
-        expect(real.net).toBe(1900);
+        expect(real.net).toBe(2400);
     });
 
     it('[INCOME-PROVENANCE] apply_payslip estampille la source (montant changé, 1er apply idempotent, changement d\'employeur) ; retry identique = inerte', () => {

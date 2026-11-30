@@ -110,11 +110,13 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
         expect(screen.queryByRole('button', { name: 'Nouvelle Catégorie' })).toBeNull();
     });
 
-    it('propose de classer un dépôt employeur non classé en Salaire en 1 clic et met à jour le KPI Revenus', () => {
+    it('inclut immédiatement salaires, remboursements et entrées non classées dans Revenus et permet de préciser un dépôt en 1 clic', () => {
         const now = new Date();
         const curDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-05`;
         const initialTxs: Transaction[] = [
-            { id: 101, date: curDate, payee: 'ENTREPRISE ABC MONTANT', amount: 2600, category: 'Non catégorisé', status: 'processed' } as unknown as Transaction,
+            { id: 100, date: curDate, payee: 'PAIE EMPLOYEUR', amount: 2600, category: 'Salaire', status: 'processed' } as unknown as Transaction,
+            { id: 101, date: curDate, payee: 'INTERAC AMI', amount: 300, category: 'Remboursement', status: 'processed' } as unknown as Transaction,
+            { id: 102, date: curDate, payee: 'ENTREPRISE ABC DEPOT', amount: 200, category: 'Non catégorisé', status: 'processed' } as unknown as Transaction,
         ];
         useFinanceStore.setState({ transactions: initialTxs, categorizationRules: [] });
 
@@ -133,21 +135,23 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
 
         const { container } = render(<StoreConnectedBudget />);
         const revenusTile = () => container.querySelector('[data-kpi="Revenus"]') as HTMLElement;
-        expect((revenusTile().querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('0');
+        expect((revenusTile().querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('3100');
+        expect(revenusTile().textContent).toMatch(/Salaire/);
+        expect(revenusTile().textContent).toMatch(/Remb\./);
+        expect(revenusTile().textContent).toMatch(/Autres/);
 
-        const region = screen.getByRole('region', { name: 'Revenus à classer' });
-        expect(region).toBeInTheDocument();
+        expect(screen.getByText(/Entrées à préciser/i)).toBeInTheDocument();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Salaire' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Remboursement' }));
 
-        expect((revenusTile().querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('2600');
-        expect(useFinanceStore.getState().transactions[0].category).toBe('Salaire');
+        expect((revenusTile().querySelector('[data-kpi-reel]')?.textContent ?? '').replace(/[^\d]/g, '')).toBe('3100');
+        expect(useFinanceStore.getState().transactions.find((t) => t.id === 102)?.category).toBe('Remboursement');
         expect(useFinanceStore.getState().categorizationRules).toHaveLength(1);
-        expect(useFinanceStore.getState().categorizationRules[0].category).toBe('Salaire');
-        expect(screen.queryByRole('region', { name: 'Revenus à classer' })).toBeNull();
+        expect(useFinanceStore.getState().categorizationRules[0].category).toBe('Remboursement');
+        expect(screen.queryByText(/Entrées à préciser/i)).toBeNull();
     });
 
-    it('affiche la note profil honnête si 0 paie classée et netSalary saisi sans fabriquer d’objectif', () => {
+    it('affiche la note profil honnête si 0 entrée et netSalary saisi sans fabriquer d’objectif', () => {
         const netOnlyConfig: BudgetConfig = {
             ...coupleConfig,
             users: [
@@ -166,6 +170,6 @@ describe('Budget — améliorations ergonomie, filtre personne et parité en 1 c
         );
         const tile = container.querySelector('[data-kpi="Revenus"]') as HTMLElement;
         expect(tile.querySelector('[data-kpi-objectif]')).toBeNull();
-        expect(tile.textContent).toContain('Aucune paie classée · Profil');
+        expect(tile.textContent).toContain('Aucune entrée dans les transactions · Profil');
     });
 });

@@ -76,15 +76,19 @@ describe('moyennes de budget — le net du poste est ce que ça a coûté', () =
         expect(historicalMonthlyAverage(rows, 'Remboursement', ref)).toBe(0);
     });
 
-    it('le TOTAL global crédite sur la même base que le poste (pas deux calculs divergents)', () => {
+    it('computeMonthlyActualAverages compte les remboursements en revenu sans double-déduction des dépenses', () => {
+        // Avril : 300 $ envoyés, 100 $ reçus. Mai : 200 $ envoyés → total sorties 500 $/2 = 250 $/mois,
+        // total remboursements 100 $/2 = 50 $/mois → net identique à -200 $/mois sans double-comptage.
         const rows: Transaction[] = [
             tx({ id: 1, date: '2026-04-05', amount: -300, category: 'Remboursement' }),
             tx({ id: 2, date: '2026-04-20', amount: 100, category: 'Remboursement' }),
             tx({ id: 3, date: '2026-05-05', amount: -200, category: 'Remboursement' }),
         ];
-        const avgGlobal = computeMonthlyActualAverages(rows, ref).expenseAvg;
-        const avgPoste = historicalMonthlyAverage(rows, 'Remboursement', ref);
-        expect(avgGlobal).toBe(avgPoste);
+        const avg = computeMonthlyActualAverages(rows, ref);
+        expect(avg.expenseAvg).toBe(250);
+        expect(avg.refundAvg).toBe(50);
+        expect(avg.incomeAvg).toBe(50);
+        expect(avg.incomeAvg - avg.expenseAvg).toBe(-200);
     });
 
     it('un crédit ISOLÉ n\'érode PAS les dépenses des AUTRES postes (finding mesuré par dataAwareTools)', () => {
@@ -97,12 +101,13 @@ describe('moyennes de budget — le net du poste est ce que ça a coûté', () =
         expect(computeMonthlyActualAverages(rows, ref).expenseAvg).toBe(400);
     });
 
-    it('un remboursement reçu n\'est JAMAIS compté comme un revenu', () => {
+    it('un remboursement reçu est compté comme un remboursement dans les revenus moyens', () => {
         const rows: Transaction[] = [
             tx({ id: 1, date: '2026-04-20', amount: 100, category: 'Remboursement' }),
         ];
         const r = computeMonthlyActualAverages(rows, ref);
-        expect(r.incomeAvg).toBe(0);
+        expect(r.incomeAvg).toBe(50);
+        expect(r.refundAvg).toBe(50);
         expect(r.salaryAvg).toBe(0);
         expect(r.otherAvg).toBe(0);
     });

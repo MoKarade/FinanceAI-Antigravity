@@ -161,17 +161,14 @@ describe('buildMonthlyLedger (réel revenus + dépenses par mois)', () => {
         const salaire = l.incomeRows.find(r => r.category === 'Salaire')!;
         expect(salaire.byMonth[10]).toBe(1624.92);
         expect(salaire.byMonth[11]).toBe(812.46);
-        // [BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] INVERSÉ le 2026-09-05 (décision Marc 2b) : le positif
-        // « à classer » (+50) était une ligne de REVENU « Autres revenus » et entrait dans le total —
-        // le grand livre disait 1 674,92 $ pendant que le KPI Revenus disait 1 624,92 $. Il est
-        // désormais EXCLU du revenu et NOMMÉ sous « Non classées ». Un test de limite s'inverse.
-        expect(l.incomeRows.find(r => r.category === 'Autres revenus')).toBeUndefined();
-        expect(l.entreesHorsRevenuRows.find(r => r.category === 'Non classées')!.byMonth[10]).toBe(50);
-        expect(l.entreesHorsRevenuByMonth[10]).toBe(50);
-        // Totaux + solde (juin) : revenus 1624.92 (le +50 est hors revenu), dépenses 230
-        expect(l.totalIncomeByMonth[10]).toBeCloseTo(1624.92, 2);
+        // INVERSÉ (demande Marc 2026-11-30) : tout positif (hors transfert/doublon) compte désormais
+        // dans les revenus du Budget, y compris les entrées non classées (+50 sous « Non classées »).
+        expect(l.incomeRows.find(r => r.category === 'Non classées')!.byMonth[10]).toBe(50);
+        expect(l.entreesHorsRevenuByMonth[10]).toBe(0);
+        // Totaux + solde (juin) : revenus 1674.92 (1624.92 + 50), dépenses 230
+        expect(l.totalIncomeByMonth[10]).toBeCloseTo(1674.92, 2);
         expect(l.totalExpenseByMonth[10]).toBe(230);
-        expect(l.netByMonth[10]).toBeCloseTo(1394.92, 2);
+        expect(l.netByMonth[10]).toBeCloseTo(1444.92, 2);
     });
 
     // [BUDGET-MATCH-UNIFY] Le ledger rapproche par la MÊME règle que le réel (fuzzy) — avant,
@@ -208,29 +205,26 @@ describe('buildMonthlyLedger (réel revenus + dépenses par mois)', () => {
         expect(sumRows).toBeCloseTo(l.totalExpenseByMonth[10], 2); // aucun écart silencieux
     });
 
-    // [BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] Le cas MESURÉ du ticket (salaire 6 000 + retour Amazon 200 +
-    // dépôt non classé 500) : le grand livre disait 6 700 $ pendant que le KPI disait 6 000 $ (11,7 %).
-    it('[BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] les positifs hors revenu sont EXCLUS du total et NOMMÉS, rien n\'est perdu', () => {
+    // INVERSÉ (demande Marc 2026-11-30) : tous les positifs (salaire + revenus divers + remboursements
+    // + retours + dépôts non classés) entrent dans `incomeRows` et `totalIncomeByMonth`, alignés sur le KPI.
+    it('[BUDGET-LEDGER-POSITIFS-EXCLUS-NOMMES] tous les positifs hors transferts comptent dans incomeRows et totalIncomeByMonth === KPI', () => {
         const transactions = [
             tx({ category: 'Salaire', amount: 6000, date: '2026-06-04' }),
             tx({ category: 'Magasinage', amount: 200, date: '2026-06-10' }),      // retour marchand
             tx({ category: 'Uncategorized', amount: 500, date: '2026-06-12' }),   // dépôt non classé
-            tx({ category: 'Remboursement', amount: 100, date: '2026-06-15' }),   // crédit reçu (lot 172)
-            tx({ category: 'Revenus divers', amount: 45, date: '2026-06-20' }),   // vrai revenu
+            tx({ category: 'Remboursement', amount: 100, date: '2026-06-15' }),   // remboursement reçu
+            tx({ category: 'Revenus divers', amount: 45, date: '2026-06-20' }),   // revenus divers
             tx({ category: 'Épicerie', amount: -300, date: '2026-06-18' }),
         ];
         const l = buildMonthlyLedger(transactions, ['Épicerie'], 12, REF);
-        expect(l.totalIncomeByMonth[10]).toBe(6045);
-        expect(l.incomeRows.map(r => r.category).sort()).toEqual(['Revenus divers', 'Salaire']);
-        expect(l.entreesHorsRevenuByMonth[10]).toBe(800);
-        expect(l.entreesHorsRevenuRows.map(r => [r.category, r.byMonth[10]])).toEqual([
-            ['Non classées', 500], ['Magasinage', 200], ['Remboursement', 100],
-        ]);
-        expect(l.netByMonth[10]).toBe(6045 - 300);
-        // Invariant « jamais perdu en silence » : Σ positifs = revenu + hors revenu.
+        expect(l.totalIncomeByMonth[10]).toBe(6845);
+        expect(l.incomeRows.map(r => r.category).sort()).toEqual(['Magasinage', 'Non classées', 'Remboursement', 'Revenus divers', 'Salaire']);
+        expect(l.entreesHorsRevenuByMonth[10]).toBe(0);
+        expect(l.entreesHorsRevenuRows).toEqual([]);
+        expect(l.netByMonth[10]).toBe(6845 - 300);
         const positifs = transactions.filter(t => t.amount > 0).reduce((s, t) => s + t.amount, 0);
-        expect(l.totalIncomeByMonth[10] + l.entreesHorsRevenuByMonth[10]).toBe(positifs);
-        // Même revenu que le KPI (source unique INCOME_CATEGORIES) : fin des deux soldes côte à côte.
+        expect(l.totalIncomeByMonth[10]).toBe(positifs);
+        // Même revenu que le KPI : source unique préservée.
         expect(l.totalIncomeByMonth[10]).toBe(computeIncomeBreakdown(transactions).total);
     });
 
@@ -328,19 +322,20 @@ describe('moyennes de TOUT le passé (mois pleins)', () => {
         expect(a.expenseAvg).toBe(500);
     });
 
-    it('[BUDGET-INCOME-REAL] computeMonthlyActualAverages ventile salaire vs divers, exclut les positifs non-revenu', () => {
+    it('[BUDGET-INCOME-REAL] computeMonthlyActualAverages ventile salaire, remboursements et autres', () => {
         const transactions = [
             tx({ category: 'Salaire', amount: 1600, date: '2026-05-04' }),
             tx({ category: 'Salaire', amount: 1600, date: '2026-06-04' }),
             tx({ category: 'Revenus divers', amount: 745, date: '2026-05-25' }),
-            tx({ category: 'Remboursement', amount: 500, date: '2026-06-10' }), // positif MAIS pas un revenu → exclu
+            tx({ category: 'Remboursement', amount: 500, date: '2026-06-10' }), // inclus dans refundAvg
             tx({ category: 'Épicerie', amount: -400, date: '2026-05-10' }),
         ];
         const a = computeMonthlyActualAverages(transactions, REF);
         expect(a.fullMonths).toBe(2);
         expect(a.salaryAvg).toBe(1600);                 // 3200 / 2
+        expect(a.refundAvg).toBe(250);                  // 500 / 2
         expect(a.otherAvg).toBe(Math.round(745 / 2));   // 373 (Revenus divers, mai seulement)
-        expect(a.incomeAvg).toBe(a.salaryAvg + a.otherAvg);
+        expect(a.incomeAvg).toBe(a.salaryAvg + a.refundAvg + a.otherAvg);
     });
 });
 
@@ -371,32 +366,34 @@ describe('[BUDGET-IMPOTS-HORS-COMPARAISON] computeMonthlyActualAverages — deux
     });
 });
 
-describe('[BUDGET-INCOME-REAL] computeIncomeBreakdown (salaire vs revenus divers, source de vérité du revenu)', () => {
-    it('sépare salaire / divers ; ignore transferts, doublons, dépenses et positifs non-revenu', () => {
+describe('[BUDGET-INCOME-REAL] computeIncomeBreakdown (salaire, remboursements et autres positifs)', () => {
+    it('sépare salaire / remboursements / autres ; ignore transferts, doublons et dépenses', () => {
         const b = computeIncomeBreakdown([
             tx({ category: 'Salaire', amount: 820 }),
             tx({ category: 'Salaire', amount: 820 }),
             tx({ category: 'Revenus divers', amount: 745 }),
             tx({ category: 'Salaire', amount: 999, isTransfer: true }),   // transfert → ignoré
             tx({ category: 'Salaire', amount: 999, isDuplicate: true }),  // doublon → ignoré
-            tx({ category: 'Remboursement', amount: 500 }),               // positif non-revenu → ignoré
+            tx({ category: 'Remboursement', amount: 500 }),               // remboursement → refunds
             tx({ category: 'Épicerie', amount: -100 }),                   // dépense → ignorée
         ]);
         expect(b.salary).toBe(1640);
+        expect(b.refunds).toBe(500);
         expect(b.other).toBe(745);
-        expect(b.total).toBe(2385);
+        expect(b.total).toBe(2885);
     });
 
-    it('classifyIncomeTransaction accepte les alias FR/EN, rattrape ADP/DIRECT DEPOSIT non classés et exclut remboursements/transferts', () => {
+    it('classifyIncomeTransaction classe salaires, remboursements et autres positifs tout en excluant transferts/doublons', () => {
         expect(classifyIncomeTransaction(tx({ category: 'Paie', amount: 2100 }))).toBe('salary');
         expect(classifyIncomeTransaction(tx({ category: 'Salary', amount: 2100 }))).toBe('salary');
         expect(classifyIncomeTransaction(tx({ category: 'Revenus', amount: 400 }))).toBe('other');
         expect(classifyIncomeTransaction(tx({ category: 'Direct Deposit', amount: 300 }))).toBe('other');
         expect(classifyIncomeTransaction(tx({ category: 'Non catégorisé', payee: 'ADP PAYROLL', amount: 2500 }))).toBe('salary');
         expect(classifyIncomeTransaction(tx({ category: 'Uncategorized', payee: 'DIRECT DEPOSIT GOV', amount: 250 }))).toBe('other');
-        expect(classifyIncomeTransaction(tx({ category: 'Remboursement', payee: 'Interac', amount: 500 }))).toBeNull();
-        expect(classifyIncomeTransaction(tx({ category: 'Magasinage', payee: 'Retour', amount: 120 }))).toBeNull();
-        expect(classifyIncomeTransaction(tx({ category: 'Uncategorized', payee: 'X', amount: 500 }))).toBeNull();
+        expect(classifyIncomeTransaction(tx({ category: 'Remboursement', payee: 'Interac', amount: 500 }))).toBe('refund');
+        expect(classifyIncomeTransaction(tx({ category: 'Magasinage', payee: 'Retour', amount: 120 }))).toBe('other');
+        expect(classifyIncomeTransaction(tx({ category: 'Uncategorized', payee: 'X', amount: 500 }))).toBe('other');
         expect(classifyIncomeTransaction(tx({ category: 'Salaire', amount: 2000, isTransfer: true }))).toBeNull();
+        expect(classifyIncomeTransaction(tx({ category: 'Remboursement', amount: 200, isDuplicate: true }))).toBeNull();
     });
 });

@@ -109,10 +109,17 @@ describe('budgetAutoSync', () => {
         const moreTx: Transaction[] = [
             ...r1.transactions,
             { id: 5, date: '2026-09-12', payee: 'ACME CORP DEPOT', amount: 2600, category: 'Non catégorisé', status: 'processed' } as unknown as Transaction,
+            { id: 6, date: '2026-09-14', payee: 'ASSURANCES RECLAMATION', amount: 220, category: 'Uncategorized', status: 'processed' } as unknown as Transaction,
         ];
         const r2 = reclassifyDepositsAsIncome(moreTx, r1.categorizationRules, 'acme corp depot', 'ACME CORP DEPOT', 'Salaire');
         expect(r2.updatedCount).toBe(1);
         expect(r2.ruleAdded).toBe(false);
         expect(r2.categorizationRules).toHaveLength(1);
+
+        // Permet aussi de reclasser un dépôt non classé en Remboursement
+        const r3 = reclassifyDepositsAsIncome(r2.transactions, r2.categorizationRules, 'assurances reclamation', 'ASSURANCES RECLAMATION', 'Remboursement');
+        expect(r3.updatedCount).toBe(1);
+        expect(r3.ruleAdded).toBe(true);
+        expect(r3.transactions.find((t) => t.id === 6)?.category).toBe('Remboursement');
     });
 });
