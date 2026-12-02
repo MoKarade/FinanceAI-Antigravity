@@ -277,6 +277,99 @@ async function runDailyFintableSyncGuarded(
     }
 }
 
+/** Nettoie et normalise un jeton Fintable saisi ou hydraté. */
+function cleanFintableToken(raw: string | undefined | null): string {
+    return typeof raw === 'string'
+        ? raw.replace(/^["'\s]+|["'\s]+$/g, '').replace(/^Bearer\s+/i, '').replace(/\s+/g, '')
+        : '';
+}
+
+export type ManualSyncOutcome =
+    | { status: 'no-token' }
+    | { status: 'busy' }
+    | { status: 'ok'; report: FintableSyncReport }
+    | { status: 'error'; report?: FintableSyncReport; errorMessage: string };
+
+/**
+ * Exécute une synchronisation bancaire Fintable manuelle depuis n'importe quel écran (ex. Transactions),
+ * en partageant le même verrou intra-onglet et inter-onglets que l'auto-sync et Réglages.
+ */
+export async function runManualFintableSync(): Promise<ManualSyncOutcome> {
+    const preToken = cleanFintableToken(useFinanceStore.getState().apiKeys?.fintable);
+    if (!preToken) return { status: 'no-token' };
+
+    return withCrossTabLock<ManualSyncOutcome>(
+        async () => {
+            if (!acquireFintableSyncLock()) return { status: 'busy' };
+            const now = Date.now;
+            try {
+                const { runFintableBrowserSync } = await importWithRetry(
+                    () => import('./browserSync'), 'fintable-sync',
+                );
+                const current = useFinanceStore.getState();
+                const freshToken = cleanFintableToken(current.apiKeys?.fintable);
+                if (!freshToken) return { status: 'no-token' };
+
+                const { report, statePatch, newTransactionIds } = await runFintableBrowserSync(current, freshToken, {
+                    getFreshState: () => useFinanceStore.getState(),
+                    autoCreditCards: true,
+                });
+
+                const setAppState = useFinanceStore.getState().setAppState;
+                if (statePatch === null) {
+                    setAppState({ fintableSyncReport: report });
+                    return {
+                        status: 'error',
+                        report,
+                        errorMessage: report.error ?? 'La synchronisation a échoué.',
+                    };
+                }
+                setAppState(statePatch);
+                if (Array.isArray(newTransactionIds) && newTransactionIds.length > 0) {
+                    void import('../transactions/backgroundAiCategorize')
+                        .then((m) => m.scheduleBackgroundAiCategorization(newTransactionIds, {
+                            getState: () => useFinanceStore.getState(),
+                            setAppState: (patch) => useFinanceStore.getState().setAppState(patch),
+                        }))
+                        .catch(() => {});
+                }
+                return { status: 'ok', report };
+            } catch (err) {
+                const errorMessage = err instanceof Error ? err.message : String(err);
+                logError({
+                    source: 'ui',
+                    severity: 'error',
+                    message: '[FINTABLE-7] Synchronisation manuelle depuis Transactions échouée.',
+                    error: err instanceof Error ? err : new Error(errorMessage),
+                });
+                const failReport: FintableSyncReport = {
+                    at: now(),
+                    cutoverDateUsed: null,
+                    accountsSeen: 0,
+                    accountsWithoutRole: 0,
+                    transactionsAdded: 0,
+                    transfersDetected: 0,
+                    cashUpdated: false,
+                    debtsUpdated: [],
+                    investmentReferenceCount: 0,
+                    warnings: [],
+                    error: errorMessage,
+                    lastProductiveAt: lastProductiveAtSuivant(
+                        useFinanceStore.getState().fintableSyncReport,
+                        0,
+                        now(),
+                    ),
+                };
+                useFinanceStore.getState().setAppState({ fintableSyncReport: failReport });
+                return { status: 'error', report: failReport, errorMessage };
+            } finally {
+                releaseFintableSyncLock();
+            }
+        },
+        () => ({ status: 'busy' }),
+    );
+}
+
 /** Réservé aux tests. */
 export function _resetAutoSyncForTests(): void {
     _inFlight = false;

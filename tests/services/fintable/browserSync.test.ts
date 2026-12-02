@@ -482,4 +482,34 @@ describe('runFintableBrowserSync — lastProductiveAt (fraîcheur du connecteur)
         expect(r.report.error).toBeNull();
         expect(r.report.lastProductiveAt).toBeUndefined();
     });
+
+    it('remonte connectionIssues si /connections signale une ré-authentification ou une connexion en erreur', async () => {
+        const client = {
+            get: vi.fn(async (path: string) => {
+                if (path.startsWith('/accounts')) return { data: [account()] };
+                if (path.startsWith('/connections')) {
+                    return {
+                        data: [{
+                            id: 'conn_1',
+                            provider: 'plaid',
+                            institution_name: 'Banque Nationale',
+                            healthy: false,
+                            needs_reconnect: true,
+                            status_text: 'ITEM_LOGIN_REQUIRED',
+                            last_successful_update: null,
+                            accounts_count: 1,
+                            sync_status: { state: 'failed', stage: 'transactions' },
+                        }],
+                    };
+                }
+                if (path.startsWith('/me')) return { data: { tier: 'pro', can_sync: true } };
+                return { data: [] };
+            }),
+            getAllPages: vi.fn(async () => []),
+        } as unknown as FintableClient;
+
+        const r = await runFintableBrowserSync(stateWith({ fintableRoles: roles }), 'jeton', { client, now });
+        expect(r.report.error).toBeNull();
+        expect(r.report.connectionIssues).toEqual(['« Banque Nationale » : reconnexion bancaire requise sur Fintable']);
+    });
 });

@@ -62,6 +62,20 @@ describe('SyncStaleBanner', () => {
         expect(alert).toHaveTextContent(/\[AUTH\]/);
     });
 
+    it('connectionIssues côté Fintable → alerte visible même si la passe HTTP a réussi', () => {
+        useFinanceStore.setState({
+            transactions: dailyHistory(0, 40),
+            fintableSyncReport: report({
+                error: null,
+                connectionIssues: ['« Desjardins » : erreur sur Fintable (login_required)'],
+            }),
+        });
+        render(<SyncStaleBanner />);
+        const alert = screen.getByRole('alert', { name: /Fraîcheur de l'import bancaire/i });
+        expect(alert).toHaveTextContent(/Synchronisation bancaire en échec/i);
+        expect(alert).toHaveTextContent(/Desjardins/);
+    });
+
     it('import JAMAIS configuré → silence (on alerte sur une chute, pas sur une absence)', () => {
         useFinanceStore.setState({ transactions: dailyHistory(5, 40), fintableSyncReport: undefined });
         render(<SyncStaleBanner />);

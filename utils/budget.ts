@@ -10,69 +10,31 @@
 
 import type { BudgetCategory, Transaction } from '../types';
 import { spendAmountOf, isHorsComparaisonBudget } from './spendRules';
+import { findBestMatchingCategoryItem } from './categoryMatching';
 
 /**
- * Rapproche une catégorie de transaction d'un poste de budget. Règle (préservée
- * de l'existant pour ne pas changer les réels) : (1) nom EXACT, sinon (2) premier
- * poste dont le nom CONTIENT la catégorie ou inversement (substring, insensible à
- * la casse). Retourne `undefined` si rien ne matche (= catégorie orpheline).
- *
- * ⚠️ Limite connue : le fallback substring est FLOU (peut sur-matcher des noms
- * courts/génériques) et dépend de l'ordre des postes. Conservé tel quel ici ;
- * un rapprochement plus strict serait un chantier séparé.
+ * Rapproche une catégorie de transaction d'un poste de budget selon la règle unique partagée
+ * (`findBestMatchingCategoryItem`) : (1) exact, (2) sans accents/casse, (3) singulier/pluriel,
+ * (4) mot/syntagme entier (Assurances ↔ Assurance auto sans Sport ⊂ Transport), (5) synonymes
+ * bidirectionnels QC/FR (Épicerie ↔ Alimentation, Transport ↔ Auto, Santé ↔ Pharmacie…).
+ * Retourne `undefined` si rien ne matche (= catégorie orpheline).
  */
 export function matchTransactionToCategory(
     category: string | undefined | null,
     items: readonly BudgetCategory[],
 ): BudgetCategory | undefined {
-    if (!category) return undefined;
-    const exact = items.find((b) => b.name === category);
-    if (exact) return exact;
-    const c = category.toLowerCase();
-    return items.find((b) => fuzzyNameMatch(c, b.name));
+    return findBestMatchingCategoryItem(category, items, (b) => b.name);
 }
 
 /**
- * [BUDGET-MATCH-UNIFY] Volet FLOU de la règle unique (substring bicase) — prédicat PARTAGÉ
- * entre `matchTransactionToCategory` (réel) et `matchCategoryToName` (ledger : moyenne +
- * grand livre) pour que la règle n'existe qu'UNE fois. Le squelette « exact d'abord » est
- * structurel dans chaque variante (verrouillé par les tests de parité des deux fonctions).
- * Pas de délégation par `items.map(name)` : appelée par transaction sans cache dans
- * `computeBudgetParity` — l'allocation par appel coûtait ~2,3× (finding code-reviewer PR #501).
- */
-const fuzzyNameMatch = (categoryLower: string, name: string): boolean => {
-    const n = name.toLowerCase();
-    // [BUDGET-TRANSACTIONS-SYNC-AUDIT] Un nom de poste VIDE ne doit jamais matcher : `''.includes(x)`
-    // est toujours faux mais `categoryLower.includes('')` est toujours VRAI — un poste au nom vidé
-    // absorbait alors la PREMIÈRE catégorie rencontrée (mesuré : un poste vidé, resynchronisé,
-    // héritait du nom et de la cible d'un autre poste sans rapport). `.trim()` : un nom fait
-    // uniquement d'espaces a le même défaut (` `.includes(x)` faux, `x.includes(' ')` vrai dès
-    // qu'une catégorie contient une espace) — aligné sur la garde jumelle de `Budget.tsx`
-    // (`value.trim() === ''`), même si aucun producteur actuel n'atteint ce cas (finding
-    // financial-integrity, non exploitable aujourd'hui mais moins fragile à durcir maintenant).
-    if (!n.trim()) return false;
-    return n.includes(categoryLower) || categoryLower.includes(n);
-};
-
-/**
- * Variante NOMS SEULS de la MÊME règle (exact d'abord, sinon premier substring bicase) —
- * consommée par le ledger (`utils/budgetSync.ts`). Finding financial-integrity PR #500 :
- * réel en fuzzy vs moyenne en exact → un poste « Restaurants » avec des tx « Restaurant »
- * affichait réel 600 $ · moy 0 $.
- * ⚠️ Hérite de la LIMITE CONNUE du fuzzy (cf. matchTransactionToCategory) : un nom court
- * sur-matche (« Sport » ⊂ « Tran-sport ») — atteignable via une catégorie LIBRE écrite par
- * le MCP (pas par l'UI, contrainte au select). Cohérent avec le réel PAR DESIGN (re-diverger
- * recréerait le bug fermé ici) ; le fix racine est l'allowlist de catégories à la frontière
- * d'écriture MCP → ticket `[MCP-CATEGORY-ALLOWLIST]`.
+ * Variante NOMS SEULS de la MÊME règle — consommée par le grand livre et les moyennes
+ * (`utils/budgetSync.ts`), garantissant une parité totale avec le réel de `computeBudgetParity`.
  */
 export function matchCategoryToName(
     category: string | undefined | null,
     names: readonly string[],
 ): string | undefined {
-    if (!category) return undefined;
-    if (names.includes(category)) return category;
-    const c = category.toLowerCase();
-    return names.find((name) => fuzzyNameMatch(c, name));
+    return findBestMatchingCategoryItem(category, names, (name) => name);
 }
 
 export interface OrphanCategory {

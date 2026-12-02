@@ -262,4 +262,34 @@ describe('FirebaseAuthGate — attente propre de la synchronisation avant premie
         expect(screen.getByRole('note')).toHaveTextContent(/données personnelles/i);
         expect(screen.getByRole('button', { name: /dossier local/i })).toBeInTheDocument();
     });
+
+    it('ne démonte JAMAIS l’application déjà montée lors d’un renouvellement de jeton ou d’une resync Firestore', () => {
+        const unmountSpy = vi.fn();
+        const Child: React.FC = () => {
+            React.useEffect(() => () => { unmountSpy(); }, []);
+            return <div data-testid="child-app">Montée</div>;
+        };
+
+        render(
+            <FirebaseAuthGate>
+                <Child />
+            </FirebaseAuthGate>,
+        );
+
+        act(() => {
+            mocks.emitAuth({ uid: 'user-fictif-1' } as FirebaseUser);
+            mocks.emitSyncStatus({ state: 'synced', lastSyncedAt: Date.now(), initialSyncSettled: true });
+        });
+        expect(screen.getByTestId('child-app')).toBeInTheDocument();
+
+        // Nouvelle instance User (refresh de jeton Firebase) + passage temporaire initialSyncSettled: false
+        act(() => {
+            mocks.emitAuth({ uid: 'user-fictif-1' } as FirebaseUser);
+            mocks.emitSyncStatus({ state: 'connecting', initialSyncSettled: false });
+        });
+
+        expect(screen.queryByTestId('firebase-boot-hydrating')).toBeNull();
+        expect(screen.getByTestId('child-app')).toBeInTheDocument();
+        expect(unmountSpy).not.toHaveBeenCalled();
+    });
 });

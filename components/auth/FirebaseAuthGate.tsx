@@ -160,6 +160,10 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
     const [syncBootTimedOut, setSyncBootTimedOut] = useState<boolean>(false);
     const [isOfflineState, setIsOfflineState] = useState<boolean>(() => isOfflineRuntime());
     const bootSyncBypassed = isBootSyncBypassed(isTestEnv, forceAuthGate);
+    const userRef = React.useRef<FirebaseUser | null>(user);
+    userRef.current = user;
+    const userUid = user?.uid ?? null;
+    const hasBootedAppRef = React.useRef<boolean>(false);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -283,17 +287,19 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
     }, [isTestEnv]);
 
     useEffect(() => {
-        if (isTestEnv || !authReady || !user || !idbReady) return;
+        if (isTestEnv || !authReady || !userUid || !idbReady) return;
+        const activeUser = userRef.current;
+        if (!activeUser) return;
 
-        void upsertUserProfile(user).catch(() => {
+        void upsertUserProfile(activeUser).catch(() => {
             // Déjà journalisé par handleFirestoreError
         });
 
-        const stopSync = startWorkspaceRealtimeSync(user);
+        const stopSync = startWorkspaceRealtimeSync(activeUser);
         return () => {
             stopSync();
         };
-    }, [isTestEnv, authReady, user, idbReady]);
+    }, [isTestEnv, authReady, userUid, idbReady]);
 
     const signInWithGoogle = useCallback(async () => {
         setIsSigningIn(true);
@@ -339,6 +345,7 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
     const signOutUser = useCallback(async () => {
         try {
             await signOut(auth);
+            hasBootedAppRef.current = false;
             setUser(null);
             setRequireGateScreen(true);
             setSyncBootTimedOut(false);
@@ -396,7 +403,10 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
         !syncBootTimedOut &&
         !requireGateScreen &&
         (!authReady || (user !== null && !syncStatus.initialSyncSettled));
-    const isBootHydrating = waitingForIdb || waitingForCloudSync;
+    const isBootHydrating = !hasBootedAppRef.current && (waitingForIdb || waitingForCloudSync);
+    if (!isTestEnv && !requireGateScreen && !isBootHydrating) {
+        hasBootedAppRef.current = true;
+    }
 
     if (isTestEnv) {
         return (
@@ -552,9 +562,18 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
                     aria-label="Chargement de votre patrimoine"
                     className="min-h-screen bg-fond text-ink-100 px-4 sm:px-8 py-8"
                 >
-                    <div className="max-w-[1440px] mx-auto rounded-2xl bg-surface border border-bordure p-6 sm:p-8 space-y-6">
+                    <div className="gf-holo-stage max-w-[1440px] mx-auto rounded-2xl bg-surface border border-bordure p-6 sm:p-8 space-y-6">
+                        <div className="gf-holo-scanbar" aria-hidden="true" />
                         <div className="flex items-center justify-between gap-4">
-                            <div className="h-8 w-44 rounded-full skeleton-box" />
+                            <div className="flex items-center gap-3">
+                                <div className="gf-holo-orb" aria-hidden="true">
+                                    <span className="gf-holo-orb-core" />
+                                </div>
+                                <div className="space-y-1">
+                                    <p className="text-xs font-semibold tracking-wider uppercase text-repere">Initialisation sécurisée</p>
+                                    <p className="text-xs text-ink-400">Synchronisation de vos soldes…</p>
+                                </div>
+                            </div>
                             <div className="h-9 w-72 rounded-full skeleton-box hidden sm:block" />
                             <div className="h-8 w-32 rounded-full skeleton-box" />
                         </div>
@@ -569,7 +588,6 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
                             <div className="h-20 rounded-xl border border-bordure bg-fond skeleton-box" />
                         </div>
                         <div className="h-[340px] sm:h-[400px] rounded-xl border border-bordure bg-fond skeleton-box" />
-                        <p className="text-xs text-ink-400">Synchronisation de vos soldes…</p>
                     </div>
                 </main>
             </FirebaseAuthContext.Provider>

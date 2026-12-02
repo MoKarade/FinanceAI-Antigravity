@@ -91,6 +91,18 @@ describe('installPreloadErrorReload — vite:preloadError → reload gardé par 
         dispatchPreloadError();
         expect(reloadMock).not.toHaveBeenCalled();
     });
+
+    it('hors ligne (navigator.onLine === false) → AUCUN reload (anti-boucle hors ligne)', () => {
+        const desc = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+        try {
+            dispatchPreloadError();
+            expect(reloadMock).not.toHaveBeenCalled();
+        } finally {
+            if (desc) Object.defineProperty(navigator, 'onLine', desc);
+            else Reflect.deleteProperty(navigator, 'onLine');
+        }
+    });
 });
 
 describe('[SDK-IMPORT-TIMEOUT] importWithRetry — un import BLOQUÉ ne pend plus indéfiniment', () => {

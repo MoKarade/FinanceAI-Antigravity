@@ -4,8 +4,8 @@
 // réelles, détecter les postes manuels qui ont dérivé de la moyenne réelle et les réaligner en 1 clic.
 
 import type { BudgetCategory, CategorizationRule, Transaction } from '../types';
-import { syncBudgetWithTransactionCategories } from '../utils/budgetSync';
-import { isSavingsNature } from '../utils/budget';
+import { syncBudgetWithTransactionCategories, historicalMonthlyAverage } from '../utils/budgetSync';
+import { isSavingsNature, matchTransactionToCategory } from '../utils/budget';
 import { isTransferOrVirement } from '../utils/spendRules';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from './import/categoryRules';
 import { isInternalTransferLabel } from '../utils/transactionParser';
@@ -83,23 +83,37 @@ export function computeBudgetSyncPatch(
         };
     }
 
-    const addedSet = new Set(sync.added);
-    const items: BudgetCategory[] = [
-        ...cleaned.map((b) => {
-            const refreshed = sync.items.find((i) => i.id === b.id && i.name === b.name);
-            return (b.autoTarget === true || b.target === 0) && refreshed ? refreshed : b;
-        }),
-        ...sync.items.filter((i) => addedSet.has(i.name)),
-    ];
+    let recomputedCount = 0;
+    const updatedCleaned = cleaned.map((b) => {
+        if (b.autoTarget !== true && b.target !== 0) return b;
+        const refreshed = sync.items.find((i) => i.id === b.id && i.name === b.name);
+        if (refreshed) {
+            if (refreshed.target !== b.target) recomputedCount++;
+            return refreshed;
+        }
+        const computedTarget = historicalMonthlyAverage(transactions as Transaction[], b.name, options.refDate, false);
+        if (computedTarget !== b.target) {
+            recomputedCount++;
+            return { ...b, target: computedTarget };
+        }
+        return b;
+    });
 
-    const changed = removedTransfers || sync.added.length > 0 || sync.refreshedCount > 0;
+    const addedItems = sync.items.filter((i) => {
+        const alreadyInCleaned = Boolean(matchTransactionToCategory(i.name, cleaned));
+        return !alreadyInCleaned && !cleaned.some((b) => b.name === i.name);
+    });
+    const addedNames = addedItems.map((i) => i.name);
+    const items: BudgetCategory[] = [...updatedCleaned, ...addedItems];
+
+    const changed = removedTransfers || addedNames.length > 0 || recomputedCount > 0;
     return {
         changed,
         items: changed ? items : (rawBudgetItems as BudgetCategory[]),
-        added: sync.added,
+        added: addedNames,
         removed: [],
         renamed: [],
-        refreshedCount: sync.refreshedCount,
+        refreshedCount: Math.max(sync.refreshedCount, recomputedCount),
         removedTransfers,
     };
 }

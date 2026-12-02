@@ -243,3 +243,39 @@ describe('[BUDGET-CATEGORY-INCOME-SIGN-GARDE-PERDUE] un CRÉDIT sur un poste se 
         expect(r.commun).toBe(50);
     });
 });
+
+describe('rapprochement complet Assurance & toutes catégories sans faux positifs', () => {
+    it('Assurances ↔ Assurance / Assurance auto / Assurance habitation + synonymes QC bidirectionnels', () => {
+        const budgetItems = [
+            cat('Assurance auto'),
+            cat('Épicerie & Alimentation'),
+            cat('Transport'),
+            cat('Santé'),
+            cat('Abonnements'),
+            cat('Logement'),
+        ];
+        const parity = computeBudgetParity([
+            tx({ id: 1, category: 'Assurances', amount: -145 }),
+            tx({ id: 2, category: 'Assurance', amount: -55 }),
+            tx({ id: 3, category: 'Epicerie', amount: -200 }),
+            tx({ id: 4, category: 'Alimentation', amount: -80 }),
+            tx({ id: 5, category: 'Auto', amount: -90 }),
+            tx({ id: 6, category: 'Pharmacie', amount: -40 }),
+            tx({ id: 7, category: 'Internet', amount: -70 }),
+            tx({ id: 8, category: 'Loyer', amount: -1600 }),
+        ], budgetItems);
+
+        expect(parity.actualsMap['Assurance auto']).toBe(200);
+        expect(parity.actualsMap['Épicerie & Alimentation']).toBe(280);
+        expect(parity.actualsMap['Transport']).toBe(90);
+        expect(parity.actualsMap['Santé']).toBe(40);
+        expect(parity.actualsMap['Abonnements']).toBe(70);
+        expect(parity.actualsMap['Logement']).toBe(1600);
+        expect(parity.orphanCategories).toEqual([]);
+    });
+
+    it('aucun faux positif sous-chaîne : Sport ne matche JAMAIS Transport', () => {
+        expect(matchTransactionToCategory('Sport', [cat('Transport')])).toBeUndefined();
+        expect(matchCategoryToName('Sport', ['Transport'])).toBeUndefined();
+    });
+});

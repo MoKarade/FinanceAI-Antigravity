@@ -402,7 +402,7 @@
     transform: none;
   }
 
-  /* Skeletons */
+  /* Skeletons & Animations futuristes de chargement */
   .skeleton-box {
     @apply relative overflow-hidden bg-white/5 rounded-sm;
   }
@@ -412,11 +412,17 @@
     @apply absolute inset-0;
     background: linear-gradient(
       90deg,
-      transparent,
-      rgba(255, 255, 255, 0.05),
-      transparent
+      transparent 0%,
+      rgba(138, 180, 248, 0.14) 45%,
+      rgba(129, 201, 149, 0.12) 55%,
+      transparent 100%
     );
-    animation: shimmer 2s infinite;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .skeleton-box::after {
+      animation: shimmer 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
   }
 
   @keyframes shimmer {
@@ -425,6 +431,156 @@
     }
     100% {
       transform: translateX(100%);
+    }
+  }
+
+  @keyframes gfBeamSweep {
+    0% {
+      opacity: 0.95;
+      transform: scaleX(0.08);
+    }
+    70% {
+      opacity: 1;
+      transform: scaleX(0.88);
+    }
+    100% {
+      opacity: 0;
+      transform: scaleX(1);
+    }
+  }
+
+  .gf-futuristic-beam {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 200;
+    pointer-events: none;
+    transform-origin: left center;
+    background: linear-gradient(90deg, var(--gf-bleu) 0%, var(--gf-vert) 55%, var(--repere) 100%);
+    box-shadow: 0 0 12px rgba(138, 180, 248, 0.75);
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .gf-futuristic-beam {
+      animation: gfBeamSweep 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+  }
+
+  .gf-holo-stage {
+    position: relative;
+    overflow: hidden;
+    background-image: radial-gradient(circle at 50% 0%, rgba(138, 180, 248, 0.08), transparent 62%);
+  }
+
+  @keyframes gfHoloScan {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(260%);
+    }
+  }
+
+  .gf-holo-scanbar {
+    position: relative;
+    width: 100%;
+    height: 2px;
+    border-radius: 9999px;
+    background-color: rgba(255, 255, 255, 0.06);
+    overflow: hidden;
+  }
+
+  .gf-holo-scanbar::after {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 38%;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, transparent, var(--gf-bleu), var(--gf-vert), transparent);
+    box-shadow: 0 0 10px rgba(138, 180, 248, 0.65);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .gf-holo-scanbar::after {
+      animation: gfHoloScan 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+  }
+
+  @keyframes gfHoloSpin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes gfHoloSpinReverse {
+    to {
+      transform: rotate(-360deg);
+    }
+  }
+
+  @keyframes gfHoloPulse {
+    0%, 100% {
+      transform: scale(0.86);
+      opacity: 0.7;
+    }
+    50% {
+      transform: scale(1.12);
+      opacity: 1;
+    }
+  }
+
+  .gf-holo-orb {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .gf-holo-orb::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    border-top-color: var(--gf-bleu);
+    border-right-color: rgba(138, 180, 248, 0.35);
+    box-shadow: 0 0 12px rgba(138, 180, 248, 0.28);
+  }
+
+  .gf-holo-orb::after {
+    content: '';
+    position: absolute;
+    inset: 7px;
+    border-radius: 9999px;
+    border: 1.5px solid transparent;
+    border-bottom-color: var(--gf-vert);
+    border-left-color: rgba(129, 201, 149, 0.4);
+  }
+
+  .gf-holo-orb-core {
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, var(--gf-bleu) 0%, var(--gf-vert) 100%);
+    box-shadow: 0 0 10px rgba(138, 180, 248, 0.8);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .gf-holo-orb::before {
+      animation: gfHoloSpin 1.2s linear infinite;
+    }
+    .gf-holo-orb::after {
+      animation: gfHoloSpinReverse 1.8s linear infinite;
+    }
+    .gf-holo-orb-core {
+      animation: gfHoloPulse 1.6s ease-in-out infinite;
     }
   }
 
@@ -561,6 +717,7 @@
 .demarrage .gf-fab-in,
 .demarrage .gf-popover-in,
 .demarrage .gf-accordion-panel,
+.demarrage .gf-futuristic-beam,
 .demarrage .recharts-responsive-container,
 .demarrage .recharts-line .recharts-curve,
 .demarrage .recharts-area .recharts-curve,
@@ -598,9 +755,18 @@
   }
 
   .gf-accordion-panel,
-  .gf-subtab-indicator {
+  .gf-subtab-indicator,
+  .gf-holo-orb::before,
+  .gf-holo-orb::after,
+  .gf-holo-orb-core,
+  .gf-holo-scanbar::after,
+  .gf-futuristic-beam {
     transition: none !important;
     animation: none !important;
+  }
+
+  .gf-futuristic-beam {
+    opacity: 0 !important;
   }
 
   /* La cascade d'entrée part de opacity:0 — sans animation, il faut forcer la

@@ -206,4 +206,18 @@ describe('[FINTABLE-SOURCE-TAG] la fraîcheur du CONNECTEUR ne se laisse plus ra
         // Un précédent corrompu (non fini) ne se propage pas.
         expect(lastProductiveAtSuivant({ ...okReport(NOW), lastProductiveAt: Number.NaN }, 0, NOW)).toBeUndefined();
     });
+
+    it('connectionIssues non vide → status: error même sans erreur HTTP ni gel de date', () => {
+        const h = computeSyncHealth(
+            dailyHistory(0),
+            {
+                ...okReport(NOW - 3_600_000),
+                connectionIssues: ['« Desjardins » : reconnexion bancaire requise sur Fintable'],
+            },
+            NOW,
+        );
+        expect(h.status).toBe('error');
+        expect(h.lastError).toContain('Desjardins');
+        expect(h.reason).toContain('reconnexion bancaire requise');
+    });
 });

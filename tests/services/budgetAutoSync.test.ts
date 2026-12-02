@@ -178,4 +178,41 @@ describe('budgetAutoSync', () => {
         expect(realTransfer.isTransfer).toBe(true);
         expect(realTransfer.category).toBe('Transfert');
     });
+
+    it('en mode incrémental (allowRemoval: false), met à jour la cible Assurance existante ou crée le poste Assurances manquant', () => {
+        const refOct = new Date(2026, 9, 15);
+        // 1. Poste existant « Assurance auto » (autoTarget: true) → se recalcule quand une tx « Assurances » arrive
+        const patchExisting = computeBudgetSyncPatch(
+            [
+                tx('1', '2026-09-10', 'Épicerie', -400),
+                tx('2', '2026-10-05', 'Assurances', -140),
+            ],
+            [
+                { id: 'ep1', name: 'Épicerie', target: 400, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: true },
+                { id: 'as1', name: 'Assurance auto', target: 0, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: true },
+            ],
+            { allowRemoval: false, refDate: refOct },
+        );
+        expect(patchExisting.changed).toBe(true);
+        expect(patchExisting.items.find((i) => i.id === 'as1')?.target).toBe(140);
+        expect(patchExisting.items.filter((i) => /Assurance/i.test(i.name))).toHaveLength(1);
+
+        // 2. Aucun poste assurance n'existait encore → « Assurances » est créé automatiquement même avec un autre poste manuel vide
+        const patchNew = computeBudgetSyncPatch(
+            [
+                tx('1', '2026-09-10', 'Épicerie', -400),
+                tx('2', '2026-10-05', 'Assurances', -140),
+            ],
+            [
+                { id: 'ep1', name: 'Épicerie', target: 400, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: true },
+                { id: 'vide', name: 'Projet futur', target: 100, frequency: 'Monthly', type: 'Commun', nature: 'Envie', autoTarget: false },
+            ],
+            { allowRemoval: false, refDate: refOct },
+        );
+        expect(patchNew.changed).toBe(true);
+        const created = patchNew.items.find((i) => i.name === 'Assurances');
+        expect(created).toBeDefined();
+        expect(created?.nature).toBe('Besoin');
+        expect(created?.target).toBe(140);
+    });
 });

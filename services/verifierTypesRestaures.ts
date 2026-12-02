@@ -212,7 +212,7 @@ export const CHAMPS_TEXTE: ReadonlySet<string> = new Set([
     'targetAccount', 'taxRegime', 'termEndDate', 'text',
     'timestamp', 'title', 'toolsUsed', 'type',
     'universityType', 'updatedAt', 'uploadedAt', 'valoriaRiskProfile', 'valoriaWatchlist', 'completedAiActionIds',
-    'warnings', 'withdrawalStrategy',
+    'warnings', 'withdrawalStrategy', 'connectionIssues',
 ]);
 
 /**

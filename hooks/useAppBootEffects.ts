@@ -238,6 +238,7 @@ export function useAppBootEffects(): void {
     const fintableToken = useFinanceStore((s) => s.apiKeys?.fintable ?? '');
     const fintableRoles = useFinanceStore((s) => s.fintableRoles);
     const initialBootReportChecked = useRef(false);
+    const fintableErrorToastShownRef = useRef<string | null>(null);
     const prevRolesRef = useRef(fintableRoles);
     useEffect(() => {
         if (!fintableToken) return;
@@ -261,7 +262,26 @@ export function useAppBootEffects(): void {
                 ignoreCooldown: forceImmediate,
                 autoCreditCards: true,
             });
-            if (cancelled || !outcome.ran) return;
+            if (cancelled) return;
+            if (!outcome.ran) {
+                if (outcome.reason === 'error') {
+                    const errSig = 'exception';
+                    if (fintableErrorToastShownRef.current !== errSig) {
+                        fintableErrorToastShownRef.current = errSig;
+                        showToast('Synchronisation bancaire Fintable en échec. Vérifie tes réglages ou Fintable.', 'error');
+                    }
+                }
+                return;
+            }
+            const issue = outcome.report.connectionIssues?.[0] ?? outcome.report.error;
+            if (issue) {
+                if (fintableErrorToastShownRef.current !== issue) {
+                    fintableErrorToastShownRef.current = issue;
+                    showToast(`Alerte Fintable : ${issue}`, 'error');
+                }
+                return;
+            }
+            fintableErrorToastShownRef.current = null;
             if (outcome.report.error === null && outcome.report.transactionsAdded > 0) {
                 showToast(`Sync bancaire : ${outcome.report.transactionsAdded} transaction(s) importée(s).`, 'success');
             }

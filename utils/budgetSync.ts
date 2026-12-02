@@ -179,10 +179,11 @@ function estimateCurrentMonthlyPace(
         if (months.length >= 4 && recentActive === 3) {
             return Math.max(0, Math.round((prev3 + prev2 + prev1) / 3));
         }
-        // Dépense apparue uniquement ce mois-ci
-        if (allTimeTotal <= 0 && curVal > 0) {
-            return Math.round(curVal);
-        }
+    }
+
+    // Dépense apparue uniquement ce mois-ci
+    if (allTimeTotal <= 0 && curVal > 0) {
+        return Math.round(curVal);
     }
 
     return Math.max(0, Math.round(allTimeAvg));
@@ -222,7 +223,7 @@ export const historicalMonthlyAverage = (
     const byMonth = new Map<string, number>();
     for (const t of transactions) {
         if (!isSpend(t, false)) continue;
-        if (t.category !== category) continue;
+        if (!matchCategoryToName(t.category, [category])) continue;
         const m = t.date?.slice(0, 7) ?? '';
         if (!m) continue;
         if (m === current || inWindow.has(m)) {
@@ -230,7 +231,7 @@ export const historicalMonthlyAverage = (
         }
     }
     const pace = estimateCurrentMonthlyPace(byMonth, months, current);
-    const floor = activeBillMonthlyFloor(transactions, ref, (c) => (c === category ? category : undefined)).get(category) ?? 0;
+    const floor = activeBillMonthlyFloor(transactions, ref, (c) => (matchCategoryToName(c, [category]) ? category : undefined)).get(category) ?? 0;
     return Math.max(pace, Math.round(floor));
 };
 

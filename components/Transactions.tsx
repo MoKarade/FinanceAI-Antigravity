@@ -43,6 +43,8 @@ import { TransfersPanel } from './transactions/TransfersPanel';
 import { CategoryReviewPanel } from './transactions/CategoryReviewPanel';
 import { markTransactionsAsDuplicate, unmarkTransactionsAsDuplicate } from '../services/transactions/duplicateDetection';
 import { isCoupleMode } from '../services/couple/netWorthByOwner';
+import { runManualFintableSync } from '../services/fintable/autoSync';
+import { phraseErreurFintable } from '../services/fintable/phraseErreurFintable';
 
 interface TransactionsProps {
     transactions: Transaction[];
@@ -82,6 +84,7 @@ export const Transactions: React.FC<TransactionsProps> = ({
     const ownerFirstName = (i: 0 | 1): string => coupleUsers[i]?.name?.trim().split(' ')[0] || `Conjoint ${i + 1}`;
 
     const [processing, setProcessing] = useState(false);
+    const [syncingFintable, setSyncingFintable] = useState(false);
     const [progressStatus, setProgressStatus] = useState({ current: 0, total: 0 });
     const [liveLogs, setLiveLogs] = useState<string[]>([]);
     const logsEndRef = useRef<HTMLDivElement>(null);
@@ -343,15 +346,18 @@ export const Transactions: React.FC<TransactionsProps> = ({
     }, [transactions]);
 
     const handleWizardApply = (ids: number[], newCat: string, groupPayee?: string) => {
+        const resolvedCat = newCat === 'Transfert' || isUncategorizedCategory(newCat)
+            ? newCat
+            : resolveToBudgetCategory(newCat, budgetItems);
         const idSet = new Set(ids);
         let updated = transactions.map(t =>
             idSet.has(t.id)
-                ? { ...t, category: newCat, status: 'manual' as const, isVerified: true, isTransfer: newCat === 'Transfert', confidence: 100 }
+                ? { ...t, category: resolvedCat, status: 'manual' as const, isVerified: true, isTransfer: resolvedCat === 'Transfert', confidence: 100 }
                 : t,
         );
-        if (saveWizardRules && groupPayee && !isUncategorizedCategory(newCat) && newCat !== 'Transfert') {
+        if (saveWizardRules && groupPayee && !isUncategorizedCategory(resolvedCat) && resolvedCat !== 'Transfert') {
             const pattern = extractRulePattern(groupPayee);
-            const saved = upsertRule(pattern, newCat);
+            const saved = upsertRule(pattern, resolvedCat);
             if (saved) {
                 updated = applyRuleToList(updated, saved).next;
             }
@@ -360,24 +366,27 @@ export const Transactions: React.FC<TransactionsProps> = ({
     };
 
     const updateCategory = (id: number, newCat: string) => {
+        const resolvedCat = newCat === 'Transfert' || isUncategorizedCategory(newCat)
+            ? newCat
+            : resolveToBudgetCategory(newCat, budgetItems);
         const target = transactions.find(t => t.id === id);
         const nextTxs = transactions.map(t =>
             t.id === id
-                ? { ...t, category: newCat, status: 'manual' as const, isVerified: true, isTransfer: newCat === 'Transfert', confidence: 100 }
+                ? { ...t, category: resolvedCat, status: 'manual' as const, isVerified: true, isTransfer: resolvedCat === 'Transfert', confidence: 100 }
                 : t,
         );
         setTransactions(nextTxs);
         setPendingRulePrompt(null);
 
-        if (setCategorizationRules && target?.payee && !isUncategorizedCategory(newCat) && newCat !== 'Transfert') {
+        if (setCategorizationRules && target?.payee && !isUncategorizedCategory(resolvedCat) && resolvedCat !== 'Transfert') {
             const pattern = extractRulePattern(target.payee);
             if (pattern.length >= 2) {
-                const { count } = applyRuleToList(nextTxs, { pattern, category: newCat });
+                const { count } = applyRuleToList(nextTxs, { pattern, category: resolvedCat });
                 setPendingRulePrompt({
                     txId: id,
                     payee: target.payee,
                     pattern,
-                    category: newCat,
+                    category: resolvedCat,
                     matchingCount: count,
                 });
             }
@@ -633,6 +642,42 @@ export const Transactions: React.FC<TransactionsProps> = ({
         return false;
     };
 
+    const handleSyncFintable = async () => {
+        if (syncingFintable) return;
+        setSyncingFintable(true);
+        try {
+            const res = await runManualFintableSync();
+            if (res.status === 'no-token') {
+                showToast("Connecte d'abord ton jeton Fintable dans Réglages.", 'info');
+                navigateWithFocus(Tab.SETTINGS, 'fintable-sync');
+                return;
+            }
+            if (res.status === 'busy') {
+                showToast('Une synchronisation bancaire est déjà en cours — réessaie dans un instant.', 'info');
+                return;
+            }
+            if (res.status === 'error') {
+                showToast(phraseErreurFintable(res.errorMessage ?? 'Synchronisation impossible.'), 'error');
+                return;
+            }
+            const issue = res.report.connectionIssues?.[0];
+            if (issue) {
+                showToast(
+                    `Synchro terminée (${res.report.transactionsAdded} ajoutée(s)), mais Fintable signale un problème : ${issue}`,
+                    'error',
+                );
+                return;
+            }
+            if (res.report.transactionsAdded > 0) {
+                showToast(`Synchronisé : ${res.report.transactionsAdded} nouvelle(s) transaction(s).`, 'success');
+            } else {
+                showToast('Synchronisé : tes transactions sont déjà à jour.', 'info');
+            }
+        } finally {
+            setSyncingFintable(false);
+        }
+    };
+
     const handleExportFilteredCSV = async () => {
         const { exportTransactionsCSV, downloadCSV, dateForFilename } = await import('../utils/csvExport');
         try {
@@ -798,6 +843,16 @@ export const Transactions: React.FC<TransactionsProps> = ({
                 }
                 actions={
                     <span className="flex items-center gap-2 flex-wrap">
+                        <button
+                            type="button"
+                            onClick={() => { void handleSyncFintable(); }}
+                            disabled={syncingFintable}
+                            aria-label="Synchroniser les transactions bancaires"
+                            className="gf-chip touch-target min-h-11 px-3.5 lg:px-4 rounded-full border border-bordure-champ text-body text-ink-100 hover:bg-surface-douce disabled:opacity-60 focus-ring inline-flex items-center gap-1.5"
+                        >
+                            <Icon name="refresh" size={15} className={syncingFintable ? 'animate-spin' : ''} aria-hidden="true" />
+                            <span>{syncingFintable ? 'Synchronisation…' : 'Synchroniser'}</span>
+                        </button>
                         {onImport && (
                             <button
                                 type="button"

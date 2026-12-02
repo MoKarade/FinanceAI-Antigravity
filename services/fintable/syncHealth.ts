@@ -229,6 +229,15 @@ export function computeSyncHealth(
         // diagnostic. La reformuler ferait perdre l'information qui sert vraiment.
         return { ...base, status: 'error', reason: `Dernière synchronisation en échec : ${lastError}` };
     }
+    const connectionIssues = (report.connectionIssues ?? []).map((s) => s.trim()).filter(Boolean);
+    if (connectionIssues.length > 0) {
+        return {
+            ...base,
+            status: 'error',
+            lastError: connectionIssues[0],
+            reason: `Erreur détectée sur Fintable : ${connectionIssues.join(' · ')}. Ouvre Fintable pour reconnecter ta banque.`,
+        };
+    }
     if (hoursSinceLastSync !== null && hoursSinceLastSync > STALE_SYNC_HOURS) {
         return {
             ...base,

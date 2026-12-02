@@ -1396,6 +1396,8 @@ export interface FintableSyncReport {
    * Additif OPTIONNEL : absent = rapport d'avant ce lot, aucune migration.
    */
   comptesSansPositions?: Array<{ accountId: string; label: string; reason: string }>;
+  /** Anomalies remontées directement par Fintable (`/connections`, `/me`) : reconnexion requise, synchro en échec, plan inactif. */
+  connectionIssues?: string[];
   /** Raison de l'échec, ou `null` si la passe a réussi. */
   error: string | null;
 }

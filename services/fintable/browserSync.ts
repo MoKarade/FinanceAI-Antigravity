@@ -38,6 +38,7 @@
 import type { AppState, FintableSyncReport, FintableAccountRoleConfig } from '../../types';
 import { FintableClient, nettoyerJetonFintable } from './client';
 import { readFintableSnapshot } from './readSnapshot';
+import { decodeConnection, decodeProfile } from './readDiagnostics';
 import { comptesSansPositionsDuSnapshot } from './comptesSansPositions';
 import type { FintableSnapshot } from './types';
 import { mapFintableSnapshot, FINTABLE_TAX_REGIMES, type FintableAccountRole, type FintableTaxRegime } from './mapSnapshot';
@@ -208,6 +209,46 @@ function describeError(err: unknown): string {
 }
 
 /**
+ * Interroge `/connections` et `/me` en best-effort après la passe pour remonter toute alerte
+ * de connexion bancaire côté Fintable (reconnexion requise, erreur institution, synchro en échec, plan inactif).
+ */
+async function collectFintableConnectionIssues(client: FintableClient): Promise<string[]> {
+    const issues: string[] = [];
+    try {
+        const res = await client.get<unknown[]>('/connections');
+        if (Array.isArray(res.data)) {
+            res.data.forEach((raw, idx) => {
+                if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+                const rec = raw as Record<string, unknown>;
+                if (!('institution_name' in rec || 'healthy' in rec || 'needs_reconnect' in rec)) return;
+                const c = decodeConnection(raw, idx);
+                if (c.needsReconnect) {
+                    issues.push(`« ${c.institutionName} » : reconnexion bancaire requise sur Fintable`);
+                } else if (!c.healthy) {
+                    issues.push(`« ${c.institutionName} » : erreur sur Fintable (${c.statusText})`);
+                } else if (c.syncStatus?.state === 'failed') {
+                    issues.push(`« ${c.institutionName} » : dernière synchro bancaire en échec sur Fintable`);
+                }
+            });
+        }
+    } catch {
+        // Endpoint indisponible ou erreur non bloquante : ignorée ici
+    }
+    try {
+        const res = await client.get<unknown>('/me');
+        if (res.data && typeof res.data === 'object' && !Array.isArray(res.data) && 'can_sync' in (res.data as Record<string, unknown>)) {
+            const profile = decodeProfile(res.data);
+            if (!profile.canSync) {
+                issues.push(`Plan Fintable (${profile.tier}) : synchronisation bancaire désactivée`);
+            }
+        }
+    } catch {
+        // Ignorer si /me indisponible
+    }
+    return issues;
+}
+
+/**
  * Les rôles persistés (`FintableAccountRoleConfig`, forme UI) sont structurellement identiques à
  * ceux du mapper. La conversion est une identité — mais explicite, pour que le typecheck casse si
  * les deux formes divergent un jour au lieu de laisser passer un rôle mal formé jusqu'au mapper.
@@ -337,6 +378,7 @@ export async function runFintableBrowserSync(
             ? thirtyDaysAgoStr
             : rawDateFrom;
         const snapshot = await readFintableSnapshot(client, { dateFrom, dateTo: todayStr });
+        const connectionIssues = await collectFintableConnectionIssues(client);
 
         // Auto-routage conservateur des comptes sans rôle configuré (carte crédit, chèque/épargne, placement)
         const autoAssignedRoles: Record<string, FintableAccountRoleConfig> = {};
@@ -594,6 +636,7 @@ export async function runFintableBrowserSync(
             // [FINTABLE-INVESTMENTS-MUET] La cause d'un écran de placements VIDE, jusqu'ici
             // mesurée puis jetée. Source unique partagée avec l'autre chemin de sync.
             comptesSansPositions: comptesSansPositionsDuSnapshot(snapshot),
+            ...(connectionIssues.length > 0 ? { connectionIssues } : {}),
             warnings: [...preflightWarnings, ...filteredMapWarnings, ...applyWarnings],
             error: null,
         };

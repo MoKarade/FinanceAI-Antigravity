@@ -23,15 +23,19 @@ import {
 import { Icon } from '../ui/Icon';
 import { showToast } from '../ui/Toast';
 import { Tab } from '../../types';
+import { runManualFintableSync } from '../../services/fintable/autoSync';
+import { phraseErreurFintable } from '../../services/fintable/phraseErreurFintable';
 
 /** Le mode démo est EXCLU : les données de persona sont figées par nature, crier au gel n'aurait
  *  aucun sens et entraînerait l'utilisateur à ignorer la bannière quand elle sera vraie. */
 export const SyncStaleBanner: React.FC = () => {
     const transactions = useFinanceStore((s) => s.transactions);
     const report = useFinanceStore((s) => s.fintableSyncReport);
+    const hasFintableToken = useFinanceStore((s) => Boolean(s.apiKeys?.fintable?.trim()));
     const navigateWithFocus = useFinanceStore((s) => s.navigateWithFocus);
     const [syncStatus, setSyncStatus] = useState<FirebaseWorkspaceSyncStatus>(() => getFirebaseSyncStatus());
     const [resolvingConflict, setResolvingConflict] = useState(false);
+    const [retryingSync, setRetryingSync] = useState(false);
 
     useEffect(() => subscribeFirebaseSyncStatus(setSyncStatus), []);
 
@@ -43,11 +47,35 @@ export const SyncStaleBanner: React.FC = () => {
     );
 
     // `never` est SILENCIEUX : un utilisateur qui n'a jamais branché l'import n'a pas de problème
-    // à signaler — l'onboarding s'en charge. On alerte sur une CHUTE, pas sur une absence.
-    const isProdEnv = typeof import.meta !== 'undefined' && import.meta.env?.MODE !== 'test';
-    const silent = isProdEnv || health.status === 'ok' || health.status === 'never';
+    // à signaler — l'onboarding s'en charge. On alerte sur une CHUTE ou une ERREUR, pas sur une absence.
+    const silent = health.status === 'ok' || health.status === 'never';
     const isError = health.status === 'error';
     const conflict = syncStatus.conflictAlert ?? null;
+
+    const handleRetryFintable = async () => {
+        setRetryingSync(true);
+        try {
+            const res = await runManualFintableSync();
+            if (res.status === 'no-token') {
+                navigateWithFocus(Tab.SETTINGS, 'fintable-sync');
+            } else if (res.status === 'busy') {
+                showToast('Une synchronisation bancaire est déjà en cours — réessaie dans un instant.', 'info');
+            } else if (res.status === 'error') {
+                showToast(phraseErreurFintable(res.errorMessage ?? 'Synchronisation impossible.'), 'error');
+            } else if ((res.report?.connectionIssues?.length ?? 0) > 0) {
+                showToast(`Problème toujours présent sur Fintable : ${res.report!.connectionIssues![0]}`, 'error');
+            } else {
+                showToast(
+                    res.report && res.report.transactionsAdded > 0
+                        ? `Synchronisé : ${res.report.transactionsAdded} transaction(s) ajoutée(s).`
+                        : 'Synchronisation Fintable réussie.',
+                    'success',
+                );
+            }
+        } finally {
+            setRetryingSync(false);
+        }
+    };
 
     const handleConflictChoice = async (choice: 'keep_remote' | 'restore_local_backup') => {
         setResolvingConflict(true);
@@ -126,15 +154,26 @@ export const SyncStaleBanner: React.FC = () => {
                             la reformule pas ici, sinon les deux textes divergeraient au prochain
                             changement. */}
                         <p className="text-meta leading-snug">{health.reason}</p>
-                        <button
-                            type="button"
-                            onClick={() => navigateWithFocus(Tab.SETTINGS, 'fintable-sync')}
-                            // `min-h-[44px]` (cible tactile) : forme utilisée ailleurs dans le repo —
-                            // `min-h-touch` n'existe PAS dans tailwind.config.js (no-op silencieux).
-                            className="inline-flex items-center min-h-[44px] text-meta underline underline-offset-2 hover:no-underline focus-ring"
-                        >
-                            Ouvrir les réglages de synchronisation →
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                            {hasFintableToken && (
+                                <button
+                                    type="button"
+                                    disabled={retryingSync}
+                                    onClick={() => void handleRetryFintable()}
+                                    className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-fond hover:bg-surface text-texte text-xs font-semibold inline-flex items-center gap-1.5 transition-colors focus-ring disabled:opacity-50"
+                                >
+                                    <Icon name="refresh" size={14} className={retryingSync ? 'animate-spin' : ''} aria-hidden="true" />
+                                    {retryingSync ? 'Synchronisation…' : 'Réessayer la synchro'}
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => navigateWithFocus(Tab.SETTINGS, 'fintable-sync')}
+                                className="touch-target inline-flex items-center min-h-11 px-1 text-meta underline underline-offset-2 hover:no-underline focus-ring"
+                            >
+                                Ouvrir les réglages de synchronisation →
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}

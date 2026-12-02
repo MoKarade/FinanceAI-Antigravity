@@ -19,6 +19,7 @@ import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { isCoupleMode } from '../services/couple/netWorthByOwner';
 import { HubConnexionsModal } from './future/HubConnexionsModal';
 import { prefetchTab, getAdjacentTabs } from '../utils/tabPrefetch';
+import { SyncStaleBanner } from './dashboard/SyncStaleBanner';
 
 const GeminiAssistantModal = lazyWithRetry(() => import('./aiChat/GeminiAssistantModal').then(m => ({ default: m.GeminiAssistantModal })), 'GeminiAssistantModal');
 
@@ -59,10 +60,14 @@ export const Layout: React.FC<LayoutProps> = ({
 
   const ongletPrecedent = React.useRef<Tab | null>(null);
   const [annonceRoute, setAnnonceRoute] = React.useState('');
+  const [beamKey, setBeamKey] = React.useState(0);
   React.useEffect(() => {
     const precedent = ongletPrecedent.current;
     ongletPrecedent.current = activeTab;
     if (precedent === null || precedent === activeTab) return;
+    if (typeof document !== 'undefined' && !document.documentElement.classList.contains('demarrage')) {
+      setBeamKey((k) => k + 1);
+    }
     setShowMobileDrawer(false);
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function' && !/jsdom/i.test(navigator.userAgent)) {
       try {
@@ -155,6 +160,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div className={`min-h-screen flex flex-col md:flex-row text-ink-100 font-sans ${isPrivacyMode ? 'privacy-active' : ''}`}>
+      {beamKey > 0 && <div key={beamKey} aria-hidden="true" className="gf-futuristic-beam" />}
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-200 focus:px-4 focus:py-2 focus:rounded-card focus:bg-primary focus:text-dark focus:font-bold"
@@ -452,6 +458,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
           )}
 
+          <SyncStaleBanner />
           <BackupReminder onNavigateToSettings={() => setActiveTab(Tab.SETTINGS)} />
           {children}
         </div>

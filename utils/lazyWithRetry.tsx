@@ -35,6 +35,9 @@ export function isChunkLoadError(err: unknown): boolean {
 // Reload auto autorisé ? — jamais deux fois en moins de RELOAD_MIN_INTERVAL_MS.
 // Legacy '1' ou clé absente → Number() donne 1/0 → intervalle largement dépassé → true.
 function shouldAttemptReload(): boolean {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return false; // hors ligne : recharger ne résoudra pas un chunk absent et provoquerait une boucle
+    }
     try {
         const last = Number(sessionStorage.getItem(RELOAD_FLAG_KEY));
         return !(Date.now() - last < RELOAD_MIN_INTERVAL_MS); // NaN-safe (NaN → comparaison false → true)
