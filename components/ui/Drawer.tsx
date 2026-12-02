@@ -82,7 +82,7 @@ export const Drawer: React.FC<DrawerProps> = ({
         : 'fixed inset-x-0 bottom-0 w-full h-[75vh] max-h-[75vh] rounded-t-2xl border-t border-white/15 gf-drawer-sheet';
 
     return createPortal(
-        <div role="presentation" className="fixed inset-0 z-9999 bg-black/55 animate-fade-in" onClick={closeOnBackdrop ? onClose : undefined}>
+        <div role="presentation" className="fixed inset-0 z-9999 bg-black/55 gf-modal-backdrop" onClick={closeOnBackdrop ? onClose : undefined}>
             <div
                 ref={panelRef}
                 id={id}

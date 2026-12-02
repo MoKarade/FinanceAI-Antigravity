@@ -3,6 +3,7 @@ import { NAV_GROUPS, PLANNING_SUBTABS, PROFILE_TAB } from '../components/navDest
 import { apresPremierAffichage } from './apresPremierAffichage';
 
 const prefetchedTabs = new Set<Tab>();
+const prefetchPromises = new Map<Tab, Promise<void>>();
 
 interface NetworkInformationLike {
     saveData?: boolean;
@@ -23,6 +24,15 @@ const CORE_IDLE_PREFETCH_TABS: readonly Tab[] = [
     Tab.INVESTMENTS,
 ];
 
+const SECONDARY_IDLE_PREFETCH_TABS: readonly Tab[] = [
+    Tab.DEBT,
+    Tab.RETIREMENT,
+    Tab.REAL_ESTATE,
+    Tab.TAX,
+    Tab.PROFILE,
+    Tab.SETTINGS,
+];
+
 function shouldSkipAutoPrefetch(): boolean {
     if (typeof navigator === 'undefined') return false;
     const conn = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
@@ -32,18 +42,51 @@ function shouldSkipAutoPrefetch(): boolean {
 }
 
 /**
- * Précharge immédiatement le module d'un onglet (au survol ou au focus d'un bouton de navigation)
+ * Précharge immédiatement le module d'un onglet (au survol, au focus ou à l'appui)
  * afin d'éliminer tout délai de chargement lors du clic.
  */
-export function prefetchTab(tab: Tab): void {
-    if (prefetchedTabs.has(tab)) return;
+export function prefetchTab(tab: Tab): Promise<void> {
+    const enCours = prefetchPromises.get(tab);
+    if (enCours) return enCours;
+    if (prefetchedTabs.has(tab)) return Promise.resolve();
+
     prefetchedTabs.add(tab);
     const loader = TAB_LOADERS[tab];
-    if (loader) {
-        void loader().catch(() => {
+    if (!loader) return Promise.resolve();
+
+    const promesse = loader()
+        .then(() => undefined)
+        .catch(() => {
             prefetchedTabs.delete(tab);
+            prefetchPromises.delete(tab);
         });
-    }
+    prefetchPromises.set(tab, promesse);
+    return promesse;
+}
+
+/**
+ * Lance le préchargement d'un onglet et attend au plus `maxWaitMs` avant de continuer,
+ * afin d'éviter le flash du squelette sur les transitions sans jamais bloquer un réseau lent.
+ */
+export function waitForTabPrefetch(tab: Tab, maxWaitMs = 150): Promise<void> {
+    const enCours = prefetchTab(tab);
+    if (maxWaitMs <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+        let termine = false;
+        const timer = setTimeout(() => {
+            if (!termine) {
+                termine = true;
+                resolve();
+            }
+        }, maxWaitMs);
+        void enCours.finally(() => {
+            if (!termine) {
+                termine = true;
+                clearTimeout(timer);
+                resolve();
+            }
+        });
+    });
 }
 
 /** Liste ordonnée des onglets principaux + Planification + Profil. */
@@ -84,19 +127,28 @@ export function scheduleIdleTabPrefetch(): () => void {
 
     const stopApres = apresPremierAffichage(() => {
         if (cancelled || shouldSkipAutoPrefetch()) return;
-        CORE_IDLE_PREFETCH_TABS.forEach((tab, index) => {
+        const planifier = (tab: Tab, delayMs: number) => {
             const t = setTimeout(() => {
                 if (cancelled || shouldSkipAutoPrefetch()) return;
                 if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
                     const id = window.requestIdleCallback(() => {
-                        if (!cancelled) prefetchTab(tab);
+                        if (!cancelled) void prefetchTab(tab);
                     }, { timeout: 2000 });
                     idleIds.push(id);
                 } else {
-                    prefetchTab(tab);
+                    void prefetchTab(tab);
                 }
-            }, 1200 + index * 1000);
+            }, delayMs);
             timers.push(t);
+        };
+
+        CORE_IDLE_PREFETCH_TABS.forEach((tab, index) => {
+            planifier(tab, 400 + index * 350);
+        });
+
+        const baseSecondaire = 400 + CORE_IDLE_PREFETCH_TABS.length * 350 + 400;
+        SECONDARY_IDLE_PREFETCH_TABS.forEach((tab, index) => {
+            planifier(tab, baseSecondaire + index * 450);
         });
     });
 

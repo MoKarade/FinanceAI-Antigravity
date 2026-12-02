@@ -192,7 +192,7 @@ export const Layout: React.FC<LayoutProps> = ({
       `}</style>
 
       {/* Barre latérale bureau (≥ lg) : repliable, icônes + indicateurs animés + préchargement au survol */}
-      <aside className={`hidden lg:flex fixed top-0 left-0 bottom-0 z-40 ${largeurSidebar} flex-col gap-2.5 bg-fond border-r border-bordure px-3 pb-3 transition-all duration-200 pt-3.5`}>
+      <aside data-vt-shell="sidebar" className={`hidden lg:flex fixed top-0 left-0 bottom-0 z-40 ${largeurSidebar} flex-col gap-2.5 bg-fond border-r border-bordure px-3 pb-3 transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] pt-3.5`}>
         <div className="flex items-center justify-between px-1.5" title={`v${__APP_VERSION__} • ${__GIT_SHA__} — build ${__BUILD_DATE__}`}>
           <div className="flex items-center gap-2 min-w-0">
             <img src="/icon.svg" alt="" width={32} height={32} className="w-[32px] h-[32px] rounded-[9px] shrink-0" aria-hidden="true" />
@@ -222,11 +222,12 @@ export const Layout: React.FC<LayoutProps> = ({
                     key={item.tab}
                     type="button"
                     onClick={() => setActiveTab(item.tab)}
-                    onMouseEnter={() => prefetchTab(item.tab)}
-                    onFocus={() => prefetchTab(item.tab)}
+                    onPointerDown={() => void prefetchTab(item.tab)}
+                    onMouseEnter={() => void prefetchTab(item.tab)}
+                    onFocus={() => void prefetchTab(item.tab)}
                     title={isSidebarCollapsed ? item.label : undefined}
                     aria-current={actif ? 'page' : undefined}
-                    className={`touch-target gf-nav-item group h-9 px-2.5 rounded-[10px] flex items-center gap-2.5 text-left focus-ring ${
+                    className={`touch-target gf-nav-item group h-9 px-2.5 rounded-[10px] flex items-center gap-2.5 text-left active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring ${
                       isSidebarCollapsed ? 'justify-center text-[0px]' : 'text-body'
                     } ${
                       actif ? 'gf-nav-item-active text-ink-50 font-semibold' : 'text-ink-300 hover:bg-surface-douce hover:text-ink-50'
@@ -261,11 +262,12 @@ export const Layout: React.FC<LayoutProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab(PROFILE_TAB)}
-            onMouseEnter={() => prefetchTab(PROFILE_TAB)}
-            onFocus={() => prefetchTab(PROFILE_TAB)}
+            onPointerDown={() => void prefetchTab(PROFILE_TAB)}
+            onMouseEnter={() => void prefetchTab(PROFILE_TAB)}
+            onFocus={() => void prefetchTab(PROFILE_TAB)}
             title={isSidebarCollapsed ? `${libelleProfil} · Profil` : undefined}
             aria-current={activeTab === PROFILE_TAB ? 'page' : undefined}
-            className={`touch-target gf-nav-item h-11 px-2 rounded-xl flex items-center gap-2.5 text-left text-body focus-ring border ${
+            className={`touch-target gf-nav-item h-11 px-2 rounded-xl flex items-center gap-2.5 text-left text-body active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring border ${
               activeTab === PROFILE_TAB ? 'gf-nav-item-active text-ink-50 font-semibold' : 'border-bordure text-ink-200 hover:bg-surface-douce'
             }`}
           >
@@ -305,7 +307,7 @@ export const Layout: React.FC<LayoutProps> = ({
       <main
         id="main"
         tabIndex={-1}
-        className={`flex-1 min-w-0 ${margeMain} px-3 sm:px-4 lg:px-6 pb-20 lg:pb-6 pt-1.5 sm:pt-3 lg:pt-4 min-h-dvh relative z-0 focus:outline-hidden`}
+        className={`flex-1 min-w-0 ${margeMain} transition-[margin-left] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] px-3 sm:px-4 lg:px-6 pb-20 lg:pb-6 pt-1.5 sm:pt-3 lg:pt-4 min-h-dvh relative z-0 focus:outline-hidden`}
       >
         <div className="w-full min-w-0 max-w-[1600px] mx-auto space-y-2 sm:space-y-3.5 lg:space-y-4">
           {/* Barre supérieure unique : fil d'Ariane + barre de recherche directe (masquée sur Accueil qui possède déjà son Omnibox) */}
@@ -373,7 +375,7 @@ export const Layout: React.FC<LayoutProps> = ({
               <div
                 role="listbox"
                 aria-label="Résultats de recherche rapide"
-                className="absolute right-0 mt-1.5 w-full sm:w-80 lg:w-96 rounded-2xl bg-surface border border-bordure-champ shadow-2xl py-2 z-50 divide-y divide-bordure"
+                className="gf-popover-in absolute right-0 mt-1.5 w-full sm:w-80 lg:w-96 rounded-2xl bg-surface border border-bordure-champ shadow-2xl py-2 z-50 divide-y divide-bordure"
               >
                 <div className="px-2.5 pb-2 sm:hidden">
                   <div className="relative flex items-center gf-omnibox-pill px-3 h-11">
@@ -466,10 +468,11 @@ export const Layout: React.FC<LayoutProps> = ({
               key={tab}
               type="button"
               onClick={() => { setActiveTab(tab); setShowMobileDrawer(false); }}
-              onMouseEnter={() => prefetchTab(tab)}
-              onTouchStart={() => prefetchTab(tab)}
+              onPointerDown={() => void prefetchTab(tab)}
+              onMouseEnter={() => void prefetchTab(tab)}
+              onTouchStart={() => void prefetchTab(tab)}
               aria-current={isCurrent ? 'page' : undefined}
-              className={`touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors focus-ring rounded-xl ${actif ? 'text-ink-50 font-semibold bg-repere-doux border border-bordure' : 'text-ink-400 hover:text-ink-200'}`}
+              className={`touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring rounded-xl ${actif ? 'text-ink-50 font-semibold bg-repere-doux border border-bordure' : 'text-ink-400 hover:text-ink-200'}`}
             >
               <Icon name={item.icon} size={20} aria-hidden="true" className={actif ? 'text-repere' : ''} />
               {item.label}
@@ -481,7 +484,7 @@ export const Layout: React.FC<LayoutProps> = ({
           onClick={() => setShowMobileDrawer((v) => !v)}
           aria-label="Plus d'options"
           aria-expanded={showMobileDrawer}
-          className={`touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors focus-ring rounded-xl ${showMobileDrawer || surPagePlus ? 'text-ink-50 font-semibold bg-repere-doux border border-bordure' : 'text-ink-400 hover:text-ink-200'}`}
+          className={`touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring rounded-xl ${showMobileDrawer || surPagePlus ? 'text-ink-50 font-semibold bg-repere-doux border border-bordure' : 'text-ink-400 hover:text-ink-200'}`}
         >
           <Icon name="more" size={20} aria-hidden="true" className={showMobileDrawer || surPagePlus ? 'text-repere' : ''} />
           Plus
@@ -490,16 +493,17 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Menu « Plus » (mobile) : un écran à part entière, au-dessus du contenu, sous la barre du bas. */}
       {showMobileDrawer && (
-        <div ref={panneauPlusRef} className="lg:hidden fixed inset-x-0 bottom-[64px] top-0 z-90 bg-fond overflow-y-auto px-4 pt-4 pb-6 flex flex-col gap-3.5 animate-fade-in">
+        <div ref={panneauPlusRef} className="lg:hidden fixed inset-x-0 bottom-[64px] top-0 z-90 bg-fond overflow-y-auto px-4 pt-4 pb-6 flex flex-col gap-3.5 gf-drawer-sheet">
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-bold text-ink-50">Plus</h2>
           </div>
           <button
             type="button"
             onClick={() => { setActiveTab(PROFILE_TAB); setShowMobileDrawer(false); }}
-            onMouseEnter={() => prefetchTab(PROFILE_TAB)}
+            onPointerDown={() => void prefetchTab(PROFILE_TAB)}
+            onMouseEnter={() => void prefetchTab(PROFILE_TAB)}
             aria-current={activeTab === PROFILE_TAB ? 'page' : undefined}
-            className="touch-target h-[54px] px-3.5 rounded-[14px] bg-surface border border-bordure flex items-center gap-3 text-left focus-ring"
+            className="touch-target h-[54px] px-3.5 rounded-[14px] bg-surface border border-bordure flex items-center gap-3 text-left active:scale-[0.98] transition-transform duration-150 focus-ring"
           >
             <span className="w-8 h-8 rounded-full bg-surface-douce flex items-center justify-center text-meta font-bold text-primary shrink-0" aria-hidden="true">{initiales}</span>
             <span className="flex-1 min-w-0 flex flex-col">
@@ -508,7 +512,7 @@ export const Layout: React.FC<LayoutProps> = ({
             </span>
             <span className="text-ink-400" aria-hidden="true">›</span>
           </button>
-          <div role="navigation" aria-label="Autres destinations" className="flex flex-col gap-3">
+          <div role="navigation" aria-label="Autres destinations" className="flex flex-col gap-3 stagger-in">
             {itemsMobilePlus.map((group) => (
               <section key={group.id} className="flex flex-col">
                 <h3 className="px-1 pb-1.5 text-[11px] font-semibold tracking-[0.08em] uppercase text-ink-400">{group.label}</h3>
@@ -518,10 +522,11 @@ export const Layout: React.FC<LayoutProps> = ({
                       key={item.tab}
                       type="button"
                       onClick={() => { setActiveTab(item.tab); setShowMobileDrawer(false); }}
-                      onMouseEnter={() => prefetchTab(item.tab)}
-                      onTouchStart={() => prefetchTab(item.tab)}
+                      onPointerDown={() => void prefetchTab(item.tab)}
+                      onMouseEnter={() => void prefetchTab(item.tab)}
+                      onTouchStart={() => void prefetchTab(item.tab)}
                       aria-current={isNavActive(item.tab) ? 'page' : undefined}
-                      className={`touch-target w-full h-[48px] px-3 rounded-xl border border-bordure flex items-center justify-between text-left text-xs font-medium focus-ring ${isNavActive(item.tab) ? 'text-ink-50 font-semibold bg-surface-douce border-bordure-champ' : 'bg-surface text-ink-100 hover:bg-surface-douce'}`}
+                      className={`touch-target w-full h-[48px] px-3 rounded-xl border border-bordure flex items-center justify-between text-left text-xs font-medium active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 focus-ring ${isNavActive(item.tab) ? 'text-ink-50 font-semibold bg-surface-douce border-bordure-champ' : 'bg-surface text-ink-100 hover:bg-surface-douce'}`}
                     >
                       <span className="flex items-center gap-2 min-w-0 truncate">
                         <Icon name={item.icon} size={16} aria-hidden="true" className={`shrink-0 ${isNavActive(item.tab) ? 'text-repere' : 'text-ink-400'}`} />
@@ -580,9 +585,10 @@ export const Layout: React.FC<LayoutProps> = ({
       {!showGeminiModal && (
         <button
           type="button"
+          data-vt-shell="ai-fab"
           onClick={() => setShowGeminiModal(true)}
           aria-label="Ouvrir le conseiller financier Gemini"
-          className="touch-target min-h-11 fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:right-6 md:bottom-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-surface border border-bordure-champ text-ink-50 hover:bg-surface-douce shadow-lg text-meta font-semibold transition-colors focus-ring cursor-pointer"
+          className="touch-target min-h-11 gf-fab-in fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:right-6 md:bottom-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-surface border border-bordure-champ text-ink-50 hover:bg-surface-douce shadow-lg text-meta font-semibold active:scale-95 transition-[background-color,border-color,box-shadow,transform] duration-150 focus-ring cursor-pointer"
         >
           <Icon name="sparkles" size={16} className="text-repere shrink-0" aria-hidden="true" />
           <span>Conseiller IA</span>

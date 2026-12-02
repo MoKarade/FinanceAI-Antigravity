@@ -26,9 +26,10 @@ export const PlanningHubBar: React.FC<PlanningHubBarProps> = ({ activeTab, onSel
                     type="button"
                     aria-current={actif ? 'page' : undefined}
                     onClick={() => onSelectTab(it.tab)}
-                    onMouseEnter={() => prefetchTab(it.tab)}
-                    onFocus={() => prefetchTab(it.tab)}
-                    className={`touch-target min-h-11 px-3 sm:px-3.5 rounded-xl flex items-center gap-1.5 sm:gap-2 text-xs whitespace-nowrap shrink-0 transition-colors focus-ring ${
+                    onPointerDown={() => void prefetchTab(it.tab)}
+                    onMouseEnter={() => void prefetchTab(it.tab)}
+                    onFocus={() => void prefetchTab(it.tab)}
+                    className={`touch-target min-h-11 px-3 sm:px-3.5 rounded-xl flex items-center gap-1.5 sm:gap-2 text-xs whitespace-nowrap shrink-0 active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring ${
                         actif
                             ? 'gf-subtab-pill-active bg-surface-douce text-ink-50 font-semibold border border-bordure-champ'
                             : 'text-ink-300 hover:bg-surface-douce hover:text-ink-50 border border-transparent'

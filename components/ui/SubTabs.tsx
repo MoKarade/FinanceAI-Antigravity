@@ -98,14 +98,75 @@ function clavierTablist<Id extends string>(
 
 export function SubTabs<Id extends string>({ idPrefix, label, tabs, active, onSelect, orientation = 'horizontal' }: SubTabsProps<Id>) {
     const vertical = orientation === 'vertical';
+    const tablistRef = React.useRef<HTMLDivElement>(null);
+    const [indicator, setIndicator] = React.useState<{ left: number; top: number; width: number; height: number }>({
+        left: 0,
+        top: 0,
+        width: 0,
+        height: 0,
+    });
+
+    const mesurerOngletActif = React.useCallback(() => {
+        if (vertical) {
+            setIndicator({ left: 0, top: 0, width: 0, height: 0 });
+            return;
+        }
+        const barre = tablistRef.current;
+        const btn = typeof document !== 'undefined' ? document.getElementById(tabId(idPrefix, active)) : null;
+        if (!barre || !btn || btn.offsetWidth <= 0 || btn.offsetHeight <= 0) {
+            setIndicator((prev) => (prev.width === 0 ? prev : { left: 0, top: 0, width: 0, height: 0 }));
+            return;
+        }
+        const left = btn.offsetLeft;
+        const top = btn.offsetTop;
+        const width = btn.offsetWidth;
+        const height = btn.offsetHeight;
+        setIndicator((prev) => (
+            prev.left === left && prev.top === top && prev.width === width && prev.height === height
+                ? prev
+                : { left, top, width, height }
+        ));
+    }, [active, idPrefix, vertical]);
+
+    React.useLayoutEffect(() => {
+        mesurerOngletActif();
+        const barre = tablistRef.current;
+        if (vertical || !barre || typeof ResizeObserver === 'undefined') return;
+        const obs = new ResizeObserver(() => mesurerOngletActif());
+        obs.observe(barre);
+        window.addEventListener('resize', mesurerOngletActif);
+        return () => {
+            obs.disconnect();
+            window.removeEventListener('resize', mesurerOngletActif);
+        };
+    }, [mesurerOngletActif, tabs, vertical]);
+
+    const glissiereActive = !vertical && indicator.width > 0;
+
     return (
         <div
-            className={vertical ? 'flex flex-col gap-0.5 w-full' : 'gf-subtab-bar flex gap-1 w-fit max-w-full overflow-x-auto'}
+            ref={tablistRef}
+            className={
+                vertical
+                    ? 'flex flex-col gap-0.5 w-full'
+                    : `gf-subtab-bar relative flex gap-1 w-fit max-w-full overflow-x-auto ${glissiereActive ? 'gf-subtab-bar-sliding' : ''}`
+            }
             role="tablist"
             aria-label={label}
             aria-orientation={orientation}
             onKeyDown={clavierTablist(idPrefix, tabs.map((t) => t.id), active, onSelect, orientation)}
         >
+            {glissiereActive && (
+                <span
+                    aria-hidden="true"
+                    className="gf-subtab-indicator"
+                    style={{
+                        width: `${indicator.width}px`,
+                        height: `${indicator.height}px`,
+                        transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+                    }}
+                />
+            )}
             {tabs.map((s) => (
                 <button
                     key={s.id}
@@ -122,7 +183,7 @@ export function SubTabs<Id extends string>({ idPrefix, label, tabs, active, onSe
                     // + une interligne de 16 px donnent 28 px de haut — sous le plancher WCAG 2.5.5.
                     // Le correctif vit ICI parce que les trois écrans à sous-onglets passent par ce
                     // composant : une seule ligne, trois surfaces.
-                    className={`touch-target inline-flex items-center gap-1.5 px-3.5 py-1.5 text-body whitespace-nowrap transition-colors focus-ring ${
+                    className={`touch-target inline-flex items-center gap-1.5 px-3.5 py-1.5 text-body whitespace-nowrap active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring ${
                         vertical ? 'h-10 w-full justify-between rounded-[10px]' : 'gf-subtab-pill shrink-0 justify-center rounded-lg'
                     } ${active === s.id
                         ? (vertical ? 'gf-nav-item-active bg-primary/10 text-ink-50 font-semibold' : 'gf-subtab-pill-active bg-surfaceHighlight text-ink-50 font-semibold')

@@ -107,7 +107,7 @@ export const Modal: React.FC<ModalProps> = ({
     const contenuModal = (
         <div
             role="presentation"
-            className="fixed inset-0 z-9999 flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-black/80 backdrop-blur-xs animate-fade-in"
+            className="fixed inset-0 z-9999 flex items-center justify-center p-2 sm:p-4 overflow-y-auto bg-black/80 backdrop-blur-xs gf-modal-backdrop"
             onClick={closeOnBackdrop ? onClose : undefined}
         >
             <div
@@ -118,7 +118,7 @@ export const Modal: React.FC<ModalProps> = ({
                 onClick={e => e.stopPropagation()}
                 className={[
                     'bg-surface border border-white/15 rounded-card shadow-2xl w-full overflow-hidden',
-                    'animate-slide-up flex flex-col my-auto max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)]',
+                    'gf-modal-dialog flex flex-col my-auto max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)]',
                     SIZE_CLASSES[size],
                     className,
                 ].filter(Boolean).join(' ')}

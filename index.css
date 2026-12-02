@@ -229,6 +229,13 @@
   --erreur-texte: #f87171;
 
   --rayon: 16px;
+  interpolate-size: allow-keywords;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
 }
 
 @layer utilities {
@@ -293,78 +300,93 @@
 }
 
 @layer utilities {
-  /* Animations */
+  /* Animations (opt-in motion, compositor-only : opacity / translate / scale) */
   @keyframes slideUpFade {
-    from {
-      opacity: 1;
+    0% {
+      opacity: 0;
+      translate: 0 10px;
     }
-    to {
+    100% {
       opacity: 1;
+      translate: 0 0;
     }
   }
 
-  .animate-premium-in {
-    opacity: 1;
+  @media (prefers-reduced-motion: no-preference) {
+    .animate-premium-in {
+      animation: slideUpFade 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    }
   }
 
   /* ANIM — fondu d'entrée OPACITÉ PURE (aucun transform → ne crée pas de bloc
-   conteneur, ne casse pas position:fixed). Sert aux transitions d'onglet. */
+   conteneur, ne casse pas position:fixed). Sert aux transitions d'onglet en repli de View Transitions. */
   @keyframes fadeInOpacity {
-    from {
-      opacity: 1;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-  .animate-tab-in {
-    opacity: 1;
-  }
-
-  /* LUXE — entrée chorégraphiée sans clignotement d'opacité lors des changements de page ou du défilement. */
-  @keyframes cardRise {
     0% {
-      opacity: 1;
+      opacity: 0;
     }
     100% {
       opacity: 1;
     }
   }
-  .stagger-in > *,
-  .gf-spring-grid > * {
-    opacity: 1;
+  @media (prefers-reduced-motion: no-preference) {
+    .animate-tab-in {
+      animation: fadeInOpacity 0.22s ease-out backwards;
+    }
+  }
+  html.vt-tab-switching .animate-tab-in {
+    animation: none;
+  }
+
+  /* LUXE — entrée chorégraphiée GPU en cascade (`backwards` libère transform après l'entrée) */
+  @keyframes cardRise {
+    0% {
+      opacity: 0;
+      translate: 0 12px;
+      scale: 0.99;
+    }
+    100% {
+      opacity: 1;
+      translate: 0 0;
+      scale: 1;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .stagger-in > *,
+    .gf-spring-grid > * {
+      animation: cardRise 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    }
   }
   .stagger-in > *:nth-child(1),
   .gf-spring-grid > *:nth-child(1) {
-    animation-delay: 0.03s;
+    animation-delay: 0.025s;
   }
   .stagger-in > *:nth-child(2),
   .gf-spring-grid > *:nth-child(2) {
-    animation-delay: 0.075s;
+    animation-delay: 0.05s;
   }
   .stagger-in > *:nth-child(3),
   .gf-spring-grid > *:nth-child(3) {
-    animation-delay: 0.12s;
+    animation-delay: 0.075s;
   }
   .stagger-in > *:nth-child(4),
   .gf-spring-grid > *:nth-child(4) {
-    animation-delay: 0.165s;
+    animation-delay: 0.105s;
   }
   .stagger-in > *:nth-child(5),
   .gf-spring-grid > *:nth-child(5) {
-    animation-delay: 0.21s;
+    animation-delay: 0.135s;
   }
   .stagger-in > *:nth-child(6),
   .gf-spring-grid > *:nth-child(6) {
-    animation-delay: 0.255s;
+    animation-delay: 0.165s;
   }
   .stagger-in > *:nth-child(7),
   .gf-spring-grid > *:nth-child(7) {
-    animation-delay: 0.3s;
+    animation-delay: 0.195s;
   }
   .stagger-in > *:nth-child(n + 8),
   .gf-spring-grid > *:nth-child(n + 8) {
-    animation-delay: 0.34s;
+    animation-delay: 0.22s;
   }
   /* Garde-fou : un enfant direct en position:fixed (overlay/modale) ne doit PAS
    hériter du transform transitoire — sinon son positionnement viewport casse.
@@ -536,6 +558,9 @@
 .demarrage .gf-stat-cell,
 .demarrage .gf-bar-grow > *,
 .demarrage .gf-chart-enter,
+.demarrage .gf-fab-in,
+.demarrage .gf-popover-in,
+.demarrage .gf-accordion-panel,
 .demarrage .recharts-responsive-container,
 .demarrage .recharts-line .recharts-curve,
 .demarrage .recharts-area .recharts-curve,
@@ -556,6 +581,12 @@
     scroll-behavior: auto !important;
   }
 
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+
   .skeleton-box::after {
     animation: none !important;
   }
@@ -564,6 +595,12 @@
   .premium-card:hover,
   .card-subtle:hover {
     transform: none !important;
+  }
+
+  .gf-accordion-panel,
+  .gf-subtab-indicator {
+    transition: none !important;
+    animation: none !important;
   }
 
   /* La cascade d'entrée part de opacity:0 — sans animation, il faut forcer la
@@ -807,10 +844,18 @@
 
 @keyframes gfBadgePop {
   0% {
-    opacity: 1;
+    opacity: 0;
+    scale: 0.92;
   }
   100% {
     opacity: 1;
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-badge-pop {
+    animation: gfBadgePop 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 
@@ -858,13 +903,20 @@
   transition:
     background-color 0.16s ease,
     border-color 0.16s ease,
-    color 0.16s ease;
+    color 0.16s ease,
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
   cursor: pointer;
 }
 
 .gf-chip:hover {
   border-color: var(--gf-bleu-bordure);
   background-color: rgba(138, 180, 248, 0.08);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-chip:active {
+    transform: scale(0.985);
+  }
 }
 
 .gf-chip-active {
@@ -880,13 +932,42 @@
   position: relative;
   transition:
     background-color 0.16s ease,
-    color 0.16s ease;
+    color 0.16s ease,
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .gf-nav-item-active {
   background: linear-gradient(90deg, rgba(138, 180, 248, 0.16) 0%, rgba(138, 180, 248, 0.04) 100%);
   border: 1px solid rgba(138, 180, 248, 0.28);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.24);
+}
+
+@keyframes gfNavBarIn {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+.gf-nav-item-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 9999px;
+  background-color: var(--gf-bleu);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-nav-item-active::before {
+    animation: gfNavBarIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
 }
 
 @keyframes gfPulseDot {
@@ -908,10 +989,12 @@
 
 @keyframes gfChartReveal {
   0% {
-    opacity: 1;
+    opacity: 0;
+    translate: 0 8px;
   }
   100% {
     opacity: 1;
+    translate: 0 0;
   }
 }
 
@@ -919,13 +1002,27 @@
   opacity: 1;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .gf-chart-enter {
+    animation: gfChartReveal 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+}
+
 /* ── Barres de répartition et jauges (toutes pages) ── */
 @keyframes gfBarGrow {
   0% {
-    opacity: 1;
+    opacity: 0.4;
+    transform: scaleX(0);
   }
   100% {
     opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-bar-grow > * {
+    animation: gfBarGrow 0.38s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 
@@ -985,6 +1082,25 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .gf-market-banner > *,
+  .gf-quote-strip > * {
+    animation: cardRise 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .gf-market-banner > *:nth-child(1),
+  .gf-quote-strip > *:nth-child(1) { animation-delay: 0.02s; }
+  .gf-market-banner > *:nth-child(2),
+  .gf-quote-strip > *:nth-child(2) { animation-delay: 0.04s; }
+  .gf-market-banner > *:nth-child(3),
+  .gf-quote-strip > *:nth-child(3) { animation-delay: 0.06s; }
+  .gf-market-banner > *:nth-child(4),
+  .gf-quote-strip > *:nth-child(4) { animation-delay: 0.08s; }
+  .gf-market-banner > *:nth-child(5),
+  .gf-quote-strip > *:nth-child(5) { animation-delay: 0.1s; }
+  .gf-market-banner > *:nth-child(n + 6),
+  .gf-quote-strip > *:nth-child(n + 6) { animation-delay: 0.12s; }
+}
+
 .gf-market-ticker {
   display: flex;
   flex-direction: column;
@@ -998,12 +1114,19 @@
   text-align: left;
   transition:
     border-color 0.16s ease,
-    background-color 0.16s ease;
+    background-color 0.16s ease,
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .gf-market-ticker:hover {
   background-color: var(--surface-douce);
   border-color: var(--gf-bleu-bordure);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-market-ticker:active {
+    transform: scale(0.985);
+  }
 }
 
 .gf-market-ticker-active {
@@ -1152,6 +1275,21 @@
   border: 1px solid var(--bordure);
 }
 
+.gf-subtab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 9999px;
+  background-color: var(--gf-bleu-fond);
+  border: 1px solid var(--gf-bleu-bordure);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .gf-subtab-pill {
   display: inline-flex;
   align-items: center;
@@ -1163,7 +1301,13 @@
   transition:
     background-color 0.16s ease,
     color 0.16s ease,
-    border-color 0.16s ease;
+    border-color 0.16s ease,
+    transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gf-subtab-bar-sliding .gf-subtab-pill {
+  position: relative;
+  z-index: 1;
 }
 
 .gf-subtab-pill-active {
@@ -1173,46 +1317,276 @@
   font-weight: 600;
 }
 
-/* ── Tiroirs (Drawers) & Accordéons fluides ── */
-@keyframes gfDrawerLateralIn {
+.gf-subtab-bar-sliding .gf-subtab-pill-active {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: var(--gf-bleu) !important;
+  font-weight: 600;
+}
+
+/* ── Modales, Tiroirs (Drawers), Popovers, FAB & Accordéons fluides ── */
+@keyframes gfBackdropIn {
   0% {
     opacity: 0;
-    transform: translateX(28px);
   }
   100% {
     opacity: 1;
+  }
+}
+
+@keyframes gfModalIn {
+  0% {
+    opacity: 0;
+    scale: 0.96;
+    translate: 0 10px;
+  }
+  100% {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes gfPopoverIn {
+  0% {
+    opacity: 0;
+    scale: 0.97;
+    translate: 0 -6px;
+  }
+  100% {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes gfFabIn {
+  0% {
+    opacity: 0;
+    scale: 0.92;
+    translate: 0 8px;
+  }
+  100% {
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes gfDrawerLateralIn {
+  0% {
+    opacity: 0;
+    translate: 28px 0;
+  }
+  100% {
+    opacity: 1;
+    translate: 0 0;
   }
 }
 
 @keyframes gfDrawerSheetIn {
   0% {
     opacity: 0;
-    transform: translateY(28px);
+    translate: 0 28px;
   }
   100% {
     opacity: 1;
+    translate: 0 0;
   }
 }
 
 @keyframes gfAccordionIn {
   0% {
-    opacity: 1;
+    opacity: 0;
+    translate: 0 -4px;
   }
   100% {
     opacity: 1;
+    translate: 0 0;
   }
 }
 
-.gf-drawer-lateral {
-  animation: gfDrawerLateralIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-.gf-drawer-sheet {
-  animation: gfDrawerSheetIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+@media (prefers-reduced-motion: no-preference) {
+  .gf-modal-backdrop {
+    animation: gfBackdropIn 0.18s ease-out backwards;
+  }
+  .gf-modal-dialog {
+    animation: gfModalIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .gf-popover-in {
+    animation: gfPopoverIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .gf-fab-in {
+    animation: gfFabIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .gf-drawer-lateral {
+    animation: gfDrawerLateralIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .gf-drawer-sheet {
+    animation: gfDrawerSheetIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
 }
 
 .gf-accordion-panel {
+  overflow: clip;
   opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-accordion-panel {
+    block-size: auto;
+    opacity: 1;
+    translate: 0 0;
+    animation: gfAccordionIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transition:
+      block-size 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.2s ease-out,
+      translate 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+
+    @starting-style {
+      block-size: 0;
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+}
+
+/* ── Top-Layer natif (<dialog> / [popover]) avec @starting-style et allow-discrete ── */
+dialog,
+[popover] {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(0.96);
+  }
+}
+
+dialog[open],
+[popover]:popover-open {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: scale(1);
+
+    @starting-style {
+      transform: scale(0.96);
+    }
+  }
+}
+
+dialog::backdrop,
+[popover]::backdrop {
+  background-color: rgba(0, 0, 0, 0);
+  transition-property: background-color, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog[open]::backdrop,
+[popover]:popover-open::backdrop {
+  background-color: rgba(0, 0, 0, 0.65);
+
+  @starting-style {
+    background-color: rgba(0, 0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog,
+  [popover] {
+    transition-duration: 0.1s;
+  }
+}
+
+/* ── View Transitions API (transitions d'onglets avec chrome fixe) ── */
+html.vt-tab-switching [data-testid='tab-transition-container'] {
+  view-transition-name: financeai-page;
+}
+
+html.vt-tab-switching aside[data-vt-shell='sidebar'] {
+  view-transition-name: financeai-sidebar;
+}
+
+html.vt-tab-switching nav[aria-label='Navigation mobile'] {
+  view-transition-name: financeai-mobile-nav;
+}
+
+html.vt-tab-switching [data-vt-shell='ai-fab'] {
+  view-transition-name: financeai-ai-fab;
+}
+
+::view-transition-old(root),
+::view-transition-new(root),
+::view-transition-old(financeai-sidebar),
+::view-transition-new(financeai-sidebar),
+::view-transition-old(financeai-mobile-nav),
+::view-transition-new(financeai-mobile-nav),
+::view-transition-old(financeai-ai-fab),
+::view-transition-new(financeai-ai-fab) {
+  animation: none;
+}
+
+@keyframes vtFadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes vtFadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes vtSlideOutLeft {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(-12px); }
+}
+
+@keyframes vtSlideInRight {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes vtSlideOutRight {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(12px); }
+}
+
+@keyframes vtSlideInLeft {
+  from { opacity: 0; transform: translateX(-14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+html[data-vt-dir='forward']::view-transition-old(financeai-page) {
+  animation: vtSlideOutLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-vt-dir='forward']::view-transition-new(financeai-page) {
+  animation: vtSlideInRight 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-vt-dir='backward']::view-transition-old(financeai-page) {
+  animation: vtSlideOutRight 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-vt-dir='backward']::view-transition-new(financeai-page) {
+  animation: vtSlideInLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-vt-dir='fade']::view-transition-old(financeai-page) {
+  animation: vtFadeOut 0.18s ease-out both;
+}
+
+html[data-vt-dir='fade']::view-transition-new(financeai-page) {
+  animation: vtFadeIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* ── Lignes de tableau et listes style Google Finance ── */

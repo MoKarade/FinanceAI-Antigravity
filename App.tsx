@@ -3,7 +3,8 @@ import { Layout } from './components/Layout';
 import { recoverUser230kData, hasInflatedStarterProperty, saveProtectedDossierSnapshot } from './services/dataRecovery';
 import { hasFirestoreSyncedThisSession } from './services/firebase/workspaceSync';
 import { auth } from './services/firebase/firebaseClient';
-import { scheduleIdleTabPrefetch } from './utils/tabPrefetch';
+import { scheduleIdleTabPrefetch, waitForTabPrefetch } from './utils/tabPrefetch';
+import { getTabTransitionDirection, runViewTransition } from './utils/viewTransition';
 import { ToastContainer, showToast } from './components/ui/Toast';
 import { PwaInstallBanner } from './components/PwaInstallBanner';
 import { Tab, AppState } from './types';
@@ -40,12 +41,25 @@ export const App: React.FC = () => {
     const [isLoading] = useState(false);
     const isHydrated = useRef(false);
 
-    useAppBootEffects();
-    useTabNavigation(activeTab, setActiveTab);
-
     const handleSetTab = useCallback((tab: Tab) => {
-        setActiveTab(tab);
+        const currentTab = useFinanceStore.getState().activeTab;
+        if (tab === currentTab) return;
+        const direction = getTabTransitionDirection(currentTab, tab);
+        runViewTransition(
+            () => setActiveTab(tab),
+            {
+                direction,
+                prepare: () => waitForTabPrefetch(tab, 150),
+                onFinished: () => {
+                    const mainEl = document.getElementById('main');
+                    if (mainEl) mainEl.focus({ preventScroll: true });
+                },
+            },
+        );
     }, [setActiveTab]);
+
+    useAppBootEffects();
+    useTabNavigation(activeTab, handleSetTab);
 
     const cmdK = useCommandPalette();
     const { authReady, user: firebaseUser, syncWorkspaceNow } = useFirebaseAuth();

@@ -102,7 +102,7 @@ export const TabRouter: React.FC<TabRouterProps> = ({
                     key={activeTab}
                     data-testid="tab-transition-container"
                     data-active-tab={activeTab}
-                    className="motion-reduce:animate-none"
+                    className="animate-tab-in motion-reduce:animate-none"
                 >
                 {isPlanningTab(activeTab) && (
                     <div className="mb-4">
