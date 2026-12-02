@@ -8,6 +8,7 @@ import { registerTabLoaders } from '../utils/tabPrefetch';
 // P1 fix — wrap React.lazy avec retry + reload sur chunk-load-error
 // (cf hubperso.com regression : "Failed to fetch dynamically imported module")
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { PageLoader } from './ui/PageLoader';
 
 const AccueilGoogle = lazyWithRetry(() => import('./AccueilGoogle').then(m => ({ default: m.AccueilGoogle })), 'AccueilGoogle');
 const Transactions = lazyWithRetry(() => import('./Transactions').then(m => ({ default: m.Transactions })), 'Transactions');
@@ -45,32 +46,6 @@ registerTabLoaders({
     [Tab.PROFILE]: () => import('./Profile'),
 });
 
-/** Squelette de page instantané à géométrie stable et animation futuriste pendant un chargement. */
-const TabLoader: React.FC = () => (
-    <div className="gf-holo-stage rounded-2xl border border-bordure bg-surface/60 p-4 sm:p-6 space-y-6 animate-fade-in" aria-busy="true" aria-label="Chargement de la vue">
-        <div className="gf-holo-scanbar" aria-hidden="true" />
-        <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-                <div className="gf-holo-orb" aria-hidden="true">
-                    <span className="gf-holo-orb-core" />
-                </div>
-                <div className="space-y-2">
-                    <p className="text-meta font-semibold tracking-wider uppercase text-repere">Chargement de la vue…</p>
-                    <div className="h-5 w-44 rounded-lg skeleton-box" />
-                </div>
-            </div>
-            <div className="h-9 w-32 rounded-xl skeleton-box hidden sm:block" />
-        </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="h-24 rounded-2xl border border-bordure bg-surface skeleton-box" />
-            <div className="h-24 rounded-2xl border border-bordure bg-surface skeleton-box" />
-            <div className="h-24 rounded-2xl border border-bordure bg-surface skeleton-box" />
-            <div className="h-24 rounded-2xl border border-bordure bg-surface skeleton-box" />
-        </div>
-        <div className="h-80 rounded-2xl border border-bordure bg-surface skeleton-box" />
-    </div>
-);
-
 interface TabRouterProps {
     activeTab: Tab;
     state: AppState;
@@ -89,17 +64,13 @@ interface TabRouterProps {
     onManualImport: (rawData: string) => void;
 }
 
-/**
- * Routeur principal par onglet avec accès direct sans écran de blocage préalable.
- * Tous les onglets s'ouvrent immédiatement avec transitions fluides et préchargement en arrière-plan.
- */
 export const TabRouter: React.FC<TabRouterProps> = ({
     activeTab, state, setAppState, setActiveTab, isPrivacyMode, isLoading: _isLoading,
     globalNetWorth, avoirsHorsImmo, dettesHorsImmo, calculatedMonthlySavings, assetBreakdown, currentLiquidity,
     onUpdateApiKeys, onManualImport,
 }) => {
     return (
-        <Suspense fallback={<TabLoader />}>
+        <Suspense fallback={<PageLoader tab={activeTab} />}>
             <ErrorBoundary resetKey={activeTab} label={TAB_LABELS[activeTab]}>
                 {/* Transition d'onglet sans double cascade stagger-in (chaque page gère déjà sa propre grille) */}
                 <div

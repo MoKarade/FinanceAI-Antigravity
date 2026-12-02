@@ -158,4 +158,45 @@ describe('Planning — Charges fixes et abonnements épurés', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Tout restaurer' }));
         expect(useFinanceStore.getState().dismissedSubscriptions).toEqual([]);
     });
+
+    it('« Choisir dans mes dépenses » permet de sélectionner un virement Interac, de le renommer avant ajout, de renommer en inline puis de retirer', () => {
+        const transactions: Transaction[] = [
+            { ...recentTx(1, 5, 'Virement Interac', -1600, 'Autre'), isTransfer: true },
+            recentTx(2, 6, 'CRUNCH FITNESS', -29.99, 'Loisirs'),
+        ];
+
+        render(<Planning transactions={transactions} />);
+
+        // Ouvrir le sélecteur manuel de dépenses
+        fireEvent.click(screen.getByRole('button', { name: 'Choisir dans mes dépenses' }));
+        expect(screen.getByRole('heading', { name: 'Choisir dans mes dépenses', level: 2 })).toBeInTheDocument();
+
+        // Cocher le virement Interac 1600 $ et le renommer « Loyer Appartement » en Charge fixe avant ajout
+        fireEvent.click(screen.getByRole('checkbox', { name: /Sélectionner Virement Interac/i }));
+        fireEvent.change(screen.getByLabelText(/Renommer la sélection Virement Interac/i), { target: { value: 'Loyer Appartement' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Charge fixe' }));
+
+        // Cocher CRUNCH FITNESS en parallèle et garder Abonnement
+        fireEvent.click(screen.getByRole('checkbox', { name: /Sélectionner CRUNCH FITNESS/i }));
+
+        // Ajouter la sélection
+        fireEvent.click(screen.getByRole('button', { name: /Ajouter la sélection \(2\)/i }));
+
+        let saved = useFinanceStore.getState().subscriptions ?? [];
+        expect(saved.some((s) => s.payee === 'Loyer Appartement' && s.averageAmount === 1600 && s.kind === 'fixe')).toBe(true);
+        expect(saved.some((s) => s.payee === 'CRUNCH FITNESS')).toBe(true);
+
+        // Renommage rapide direct via bouton « Renommer » visible sur la ligne
+        fireEvent.click(screen.getByRole('button', { name: /Renommer Loyer Appartement/i }));
+        fireEvent.change(screen.getByLabelText(/Nouveau nom pour Loyer Appartement/i), { target: { value: 'Loyer Plateau' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Valider' }));
+
+        saved = useFinanceStore.getState().subscriptions ?? [];
+        expect(saved.some((s) => s.payee === 'Loyer Plateau')).toBe(true);
+        expect(saved.some((s) => s.payee === 'Loyer Appartement')).toBe(false);
+
+        // Suppression directe via bouton visible « Retirer »
+        fireEvent.click(screen.getByRole('button', { name: /Loyer Plateau n'est pas un abonnement/i }));
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Loyer Plateau')).toBe(false);
+    });
 });

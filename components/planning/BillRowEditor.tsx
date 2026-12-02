@@ -4,6 +4,7 @@ import {
     classifyRecurringKind,
     findMatchingBillHistory,
     inferCadenceFromItem,
+    recurringBillKey,
     type DetectedRecurringBill,
 } from '../../services/recurringBills';
 import { computeYearlyCost, monthlyEquivalent, type SubscriptionCadence } from '../../utils/subscriptions';
@@ -70,7 +71,8 @@ export const BillRowEditor: React.FC<BillRowEditorProps> = ({
         if (!trimmed || validAmount <= 0) return;
 
         const clampedDay = Math.max(1, Math.min(31, Math.round(Number(dayOfMonth) || 1)));
-        const sourceKey = item.sourceKey ?? item.payee.trim().toLowerCase();
+        const fallbackKey = recurringBillKey(item) || item.payee.trim().toLowerCase();
+        const sourceKey = item.sourceKey ?? fallbackKey;
         const updated: RecurringItem = {
             payee: trimmed,
             averageAmount: Math.round(validAmount * 100) / 100,
@@ -83,7 +85,7 @@ export const BillRowEditor: React.FC<BillRowEditorProps> = ({
             ...(sourceKey && sourceKey !== trimmed.toLowerCase() ? { sourceKey } : {}),
             ...(item.manual ? { manual: true } : {}),
         };
-        onSave(updated, item.payee.trim().toLowerCase());
+        onSave(updated, fallbackKey);
     };
 
     return (

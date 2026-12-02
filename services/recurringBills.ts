@@ -1259,19 +1259,21 @@ export function findRecurringSuggestions(
         .slice(0, limit);
 }
 
-/**
- * Recherche directe dans les vraies transactions (par nom, catégorie ou montant exact/approché)
- * pour retrouver n'importe quelle charge, y compris celles supprimées par erreur.
- */
-export function searchTransactionsForRecurring(
+function isSelectableTransactionExpense(t: Transaction, includeAllNonInternal: boolean): boolean {
+    if (!includeAllNonInternal) return isRealExpenseForBills(t);
+    if (t.isDuplicate || !Number.isFinite(t.amount) || t.amount >= 0) return false;
+    if (!t.isTransfer && !isTransferOrVirement(t)) return true;
+    const payeeNorm = (t.payee ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+    return !isInternalTransferLabel(payeeNorm);
+}
+
+function collectGroupedExpenseSuggestions(
     transactions: readonly Transaction[],
     query: string,
-    refDate: Date = new Date(),
-    limit = 15,
+    refDate: Date,
+    options: { includeAllNonInternal: boolean; maxResults: number },
 ): RecurringSuggestion[] {
     const rawQ = (query ?? '').trim();
-    if (!rawQ) return [];
-
     const normQ = rawQ.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
     const numericClean = rawQ.replace(/\s+/g, '').replace(',', '.').replace(/[^0-9.]/g, '');
     const targetNum = numericClean.length > 0 && /^\d+(?:\.\d+)?$/.test(numericClean) ? Number(numericClean) : null;
@@ -1284,7 +1286,7 @@ export function searchTransactionsForRecurring(
     const groups = new Map<string, Array<{ iso: string; amount: number; payee: string; category: string }>>();
 
     for (const t of transactions) {
-        if (!isRealExpenseForBills(t)) continue;
+        if (!isSelectableTransactionExpense(t, options.includeAllNonInternal)) continue;
         const iso = normalizeIsoDate(t.date);
         if (!iso || iso < startIso) continue;
 
@@ -1295,12 +1297,14 @@ export function searchTransactionsForRecurring(
         const normCat = category.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
         const mKey = merchantKey(payee).toLowerCase();
 
-        const matchesText = normPayee.includes(normQ) || normCat.includes(normQ) || mKey.includes(normQ);
-        const matchesAmount = targetNum !== null && targetNum > 0 && (
-            Math.abs(abs - targetNum) <= Math.max(2, targetNum * 0.05)
-            || abs.toFixed(2).includes(numericClean)
-        );
-        if (!matchesText && !matchesAmount) continue;
+        if (rawQ) {
+            const matchesText = normPayee.includes(normQ) || normCat.includes(normQ) || mKey.includes(normQ);
+            const matchesAmount = targetNum !== null && targetNum > 0 && (
+                Math.abs(abs - targetNum) <= Math.max(2, targetNum * 0.05)
+                || abs.toFixed(2).includes(numericClean)
+            );
+            if (!matchesText && !matchesAmount) continue;
+        }
 
         const gKey = isGenericBankingChannelKey(merchantKey(payee))
             ? `${merchantKey(payee)}|${Math.round(abs / 10) * 10}`
@@ -1313,15 +1317,51 @@ export function searchTransactionsForRecurring(
 
     const results: RecurringSuggestion[] = [];
     for (const rows of groups.values()) {
-        const s = buildSuggestionFromGroup(
+        results.push(buildSuggestionFromGroup(
             rows,
             /* NOMBRE-NON-MONETAIRE : nombre d'occurrences trouvées dans les transactions */
             `${rows.length} transaction${rows.length > 1 ? 's' : ''} trouvée${rows.length > 1 ? 's' : ''}`,
-        );
-        results.push(s);
+        ));
     }
 
     return results
-        .sort((a, b) => (b.occurrencesCount - a.occurrencesCount) || b.date.localeCompare(a.date))
-        .slice(0, limit);
+        .sort((a, b) =>
+            (b.occurrencesCount >= 2 ? 1 : 0) - (a.occurrencesCount >= 2 ? 1 : 0)
+            || (b.occurrencesCount - a.occurrencesCount)
+            || b.date.localeCompare(a.date)
+            || (b.amount - a.amount))
+        .slice(0, options.maxResults);
+}
+
+/**
+ * Recherche directe dans les vraies transactions (par nom, catégorie ou montant exact/approché)
+ * pour retrouver n'importe quelle charge, y compris celles supprimées par erreur.
+ */
+export function searchTransactionsForRecurring(
+    transactions: readonly Transaction[],
+    query: string,
+    refDate: Date = new Date(),
+    limit = 15,
+): RecurringSuggestion[] {
+    if (!(query ?? '').trim()) return [];
+    return collectGroupedExpenseSuggestions(transactions, query, refDate, {
+        includeAllNonInternal: false,
+        maxResults: limit,
+    });
+}
+
+/**
+ * Liste toutes les dépenses réelles sélectionnables (hors virements internes compte-à-compte),
+ * y compris les virements Interac et dépenses ponctuelles, afin de choisir librement quoi suivre.
+ */
+export function listSelectableExpensesForRecurring(
+    transactions: readonly Transaction[],
+    query = '',
+    refDate: Date = new Date(),
+    limit = 80,
+): RecurringSuggestion[] {
+    return collectGroupedExpenseSuggestions(transactions, query, refDate, {
+        includeAllNonInternal: true,
+        maxResults: limit,
+    });
 }

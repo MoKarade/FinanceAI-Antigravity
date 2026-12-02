@@ -28,6 +28,7 @@ import {
     applyCachedFxRatesSyncIfNeeded,
 } from '../../store/idbBootHydration';
 import { isLocalMirrorCompacted } from '../../services/unlimitedStateStorage';
+import { BootLoader } from '../ui/PageLoader';
 import { Icon } from '../ui/Icon';
 import { showToast } from '../ui/Toast';
 import { useFinanceStore } from '../../store/useFinanceStore';
@@ -562,32 +563,8 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
                     aria-label="Chargement de votre patrimoine"
                     className="min-h-screen bg-fond text-ink-100 px-4 sm:px-8 py-8"
                 >
-                    <div className="gf-holo-stage max-w-[1440px] mx-auto rounded-2xl bg-surface border border-bordure p-6 sm:p-8 space-y-6">
-                        <div className="gf-holo-scanbar" aria-hidden="true" />
-                        <div className="flex items-center justify-between gap-4">
-                            <div className="flex items-center gap-3">
-                                <div className="gf-holo-orb" aria-hidden="true">
-                                    <span className="gf-holo-orb-core" />
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="text-xs font-semibold tracking-wider uppercase text-repere">Initialisation sécurisée</p>
-                                    <p className="text-xs text-ink-400">Synchronisation de vos soldes…</p>
-                                </div>
-                            </div>
-                            <div className="h-9 w-72 rounded-full skeleton-box hidden sm:block" />
-                            <div className="h-8 w-32 rounded-full skeleton-box" />
-                        </div>
-                        <div className="space-y-3">
-                            <div className="h-4 w-36 rounded-lg skeleton-box" />
-                            <div className="h-11 w-64 rounded-xl skeleton-box" />
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                            <div className="h-20 rounded-xl border border-bordure bg-fond skeleton-box" />
-                            <div className="h-20 rounded-xl border border-bordure bg-fond skeleton-box" />
-                            <div className="h-20 rounded-xl border border-bordure bg-fond skeleton-box" />
-                            <div className="h-20 rounded-xl border border-bordure bg-fond skeleton-box" />
-                        </div>
-                        <div className="h-[340px] sm:h-[400px] rounded-xl border border-bordure bg-fond skeleton-box" />
+                    <div className="max-w-[1440px] mx-auto">
+                        <BootLoader />
                     </div>
                 </main>
             </FirebaseAuthContext.Provider>

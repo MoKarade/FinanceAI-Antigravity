@@ -110,7 +110,25 @@ export function addSubscription(pinned: readonly RecurringItem[], sub: Recurring
     return [...pinned, sub];
 }
 
-/** Insère ou met à jour un élément épinglé (par clé courante, `previousKey` ou `sourceKey`). */
+function normalizeCompositeMatch(raw: string): string {
+    return raw.normalize('NFD').replace(/\p{Diacritic}/gu, '').trim().toLowerCase();
+}
+
+function matchesCompositePreviousKey(item: Pick<RecurringItem, 'payee' | 'averageAmount' | 'sourceKey'>, prevComposite: string): boolean {
+    const psrc = (item.sourceKey ?? '').trim().toLowerCase();
+    if (psrc && psrc === prevComposite) return true;
+    const pipeIdx = prevComposite.indexOf('|');
+    if (pipeIdx <= 0) return false;
+    const prevBase = normalizeCompositeMatch(prevComposite.slice(0, pipeIdx));
+    const prevBand = Number(prevComposite.slice(pipeIdx + 1));
+    if (!Number.isFinite(prevBand)) return false;
+    const itemBand = Math.round((Number(item.averageAmount) || 0) / 10) * 10;
+    if (itemBand !== prevBand) return false;
+    const pkNorm = normalizeCompositeMatch(item.payee ?? '');
+    return pkNorm === prevBase || pkNorm.includes(prevBase);
+}
+
+/** Insère ou met à jour un élément épinglé (par clé courante, `previousKey` composite/nommé ou `sourceKey`). */
 export function upsertSubscription(
     pinned: readonly RecurringItem[],
     updated: RecurringItem,
@@ -119,12 +137,30 @@ export function upsertSubscription(
     const targetKey = subscriptionKey(updated);
     const prevNorm = (previousKey ?? '').trim().toLowerCase();
     const srcNorm = (updated.sourceKey ?? '').trim().toLowerCase();
-    const candidates = new Set([targetKey, prevNorm, srcNorm].filter(Boolean));
-    const idx = pinned.findIndex((p) => {
-        const pk = subscriptionKey(p);
-        const psrc = (p.sourceKey ?? '').trim().toLowerCase();
-        return candidates.has(pk) || (psrc !== '' && candidates.has(psrc));
-    });
+
+    let idx = -1;
+    if (prevNorm.includes('|')) {
+        idx = pinned.findIndex((p) => matchesCompositePreviousKey(p, prevNorm));
+    }
+    if (idx < 0 && srcNorm) {
+        idx = pinned.findIndex((p) => (p.sourceKey ?? '').trim().toLowerCase() === srcNorm);
+    }
+    if (idx < 0 && prevNorm && !prevNorm.includes('|')) {
+        idx = pinned.findIndex((p) => {
+            const pk = subscriptionKey(p);
+            const psrc = (p.sourceKey ?? '').trim().toLowerCase();
+            return pk === prevNorm || psrc === prevNorm;
+        });
+    }
+    if (idx < 0) {
+        const candidates = new Set([targetKey, ...(srcNorm ? [srcNorm] : [])].filter(Boolean));
+        idx = pinned.findIndex((p) => {
+            const pk = subscriptionKey(p);
+            const psrc = (p.sourceKey ?? '').trim().toLowerCase();
+            if (psrc && srcNorm && psrc !== srcNorm) return false;
+            return candidates.has(pk) || (psrc !== '' && candidates.has(psrc));
+        });
+    }
     if (idx < 0) return [...pinned, updated];
     return pinned.map((p, i) => (i === idx ? updated : p));
 }

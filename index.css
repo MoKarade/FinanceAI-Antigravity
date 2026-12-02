@@ -454,133 +454,231 @@
     top: 0;
     left: 0;
     right: 0;
-    height: 2px;
+    height: 1.5px;
     z-index: 200;
     pointer-events: none;
     transform-origin: left center;
-    background: linear-gradient(90deg, var(--gf-bleu) 0%, var(--gf-vert) 55%, var(--repere) 100%);
-    box-shadow: 0 0 12px rgba(138, 180, 248, 0.75);
+    background: linear-gradient(90deg, var(--gf-bleu) 0%, var(--repere) 100%);
     opacity: 0;
   }
 
   @media (prefers-reduced-motion: no-preference) {
     .gf-futuristic-beam {
-      animation: gfBeamSweep 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      animation: gfBeamSweep 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
   }
 
-  .gf-holo-stage {
+  /* Écrans de chargement éditoriaux et fluides personnalisés par page */
+  .gf-loader-stage {
     position: relative;
     overflow: hidden;
-    background-image: radial-gradient(circle at 50% 0%, rgba(138, 180, 248, 0.08), transparent 62%);
+    background-image: radial-gradient(circle at 80% -10%, rgba(138, 180, 248, 0.06), transparent 58%);
   }
 
-  @keyframes gfHoloScan {
-    0% {
-      transform: translateX(-100%);
-    }
-    100% {
-      transform: translateX(260%);
-    }
-  }
-
-  .gf-holo-scanbar {
-    position: relative;
+  progress.gf-loader-progress {
+    display: block;
     width: 100%;
     height: 2px;
+    appearance: none;
+    border: 0 solid;
     border-radius: 9999px;
-    background-color: rgba(255, 255, 255, 0.06);
-    overflow: hidden;
+    overflow: clip;
+    container-type: inline-size;
+    background: var(--bordure);
+    --progress-bar-indeterminate-size: 32%;
+    --progress-bar-indeterminate-animation-duration: 1.45s;
   }
 
-  .gf-holo-scanbar::after {
-    content: '';
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 38%;
+  progress.gf-loader-progress:dir(rtl) {
+    --progress-bar-indeterminate-animation: progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    progress.gf-loader-progress {
+      --progress-bar-indeterminate-animation-duration: 10s;
+    }
+  }
+
+  @media (forced-colors: active) {
+    progress.gf-loader-progress {
+      forced-color-adjust: none;
+      background: Canvas;
+    }
+    progress.gf-loader-progress::-webkit-progress-value {
+      background: Highlight;
+    }
+    progress.gf-loader-progress::-moz-progress-bar {
+      background: Highlight;
+    }
+  }
+
+  progress.gf-loader-progress:indeterminate {
+    --progress-bar-animation: var(
+      --progress-bar-indeterminate-animation,
+      progress-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite cubic-bezier(0.4, 0, 0.2, 1)
+    );
+  }
+
+  progress.gf-loader-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  progress.gf-loader-progress::-webkit-progress-value {
     border-radius: 9999px;
-    background: linear-gradient(90deg, transparent, var(--gf-bleu), var(--gf-vert), transparent);
-    box-shadow: 0 0 10px rgba(138, 180, 248, 0.65);
+    background: linear-gradient(90deg, var(--gf-bleu), var(--gf-vert));
+    animation: var(--progress-bar-animation, revert-rule);
   }
 
-  @media (prefers-reduced-motion: no-preference) {
-    .gf-holo-scanbar::after {
-      animation: gfHoloScan 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  progress.gf-loader-progress::-moz-progress-bar {
+    border-radius: 9999px;
+    background: linear-gradient(90deg, var(--gf-bleu), var(--gf-vert));
+    animation: var(--progress-bar-animation, revert-rule);
+  }
+
+  @keyframes progress-bar-indeterminate {
+    from, to {
+      inline-size: var(--progress-bar-indeterminate-size);
+      margin-right: auto;
     }
-  }
-
-  @keyframes gfHoloSpin {
+    from {
+      translate: -100%;
+    }
     to {
-      transform: rotate(360deg);
+      translate: 100cqi;
     }
   }
 
-  @keyframes gfHoloSpinReverse {
-    to {
-      transform: rotate(-360deg);
-    }
+  .gf-loader-stroke-primary {
+    stroke: var(--gf-bleu);
   }
 
-  @keyframes gfHoloPulse {
-    0%, 100% {
-      transform: scale(0.86);
-      opacity: 0.7;
+  .gf-loader-stroke-accent {
+    stroke: var(--gf-vert);
+  }
+
+  .gf-loader-stroke-debt {
+    stroke: var(--repere);
+  }
+
+  .gf-loader-stroke-muted {
+    stroke: var(--bordure);
+  }
+
+  .gf-loader-fill-primary {
+    fill: var(--gf-bleu);
+  }
+
+  .gf-loader-fill-accent {
+    fill: var(--gf-vert);
+  }
+
+  .gf-loader-curve,
+  .gf-loader-ring {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 0;
+    opacity: 0.9;
+  }
+
+  .gf-loader-area {
+    opacity: 0.14;
+  }
+
+  .gf-loader-bar {
+    transform-origin: left center;
+    transform: scaleX(1);
+    opacity: 0.85;
+  }
+
+  .gf-loader-row {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .gf-loader-dot {
+    opacity: 0.92;
+    transform-origin: center;
+    transform-box: fill-box;
+  }
+
+  @keyframes gfLoaderCurveDraw {
+    0% {
+      stroke-dashoffset: 1;
+      opacity: 0.25;
     }
-    50% {
-      transform: scale(1.12);
+    70% {
+      stroke-dashoffset: 0;
       opacity: 1;
     }
+    100% {
+      stroke-dashoffset: 0;
+      opacity: 0.88;
+    }
   }
 
-  .gf-holo-orb {
-    position: relative;
-    width: 44px;
-    height: 44px;
-    border-radius: 9999px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
+  @keyframes gfLoaderAreaFade {
+    0% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 0.16;
+    }
   }
 
-  .gf-holo-orb::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: 9999px;
-    border: 2px solid transparent;
-    border-top-color: var(--gf-bleu);
-    border-right-color: rgba(138, 180, 248, 0.35);
-    box-shadow: 0 0 12px rgba(138, 180, 248, 0.28);
+  @keyframes gfLoaderBarScale {
+    0% {
+      transform: scaleX(0.18);
+      opacity: 0.35;
+    }
+    65% {
+      transform: scaleX(1);
+      opacity: 0.95;
+    }
+    100% {
+      transform: scaleX(0.92);
+      opacity: 0.78;
+    }
   }
 
-  .gf-holo-orb::after {
-    content: '';
-    position: absolute;
-    inset: 7px;
-    border-radius: 9999px;
-    border: 1.5px solid transparent;
-    border-bottom-color: var(--gf-vert);
-    border-left-color: rgba(129, 201, 149, 0.4);
+  @keyframes gfLoaderRowSlide {
+    0% {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0);
+    }
   }
 
-  .gf-holo-orb-core {
-    width: 10px;
-    height: 10px;
-    border-radius: 9999px;
-    background: radial-gradient(circle, var(--gf-bleu) 0%, var(--gf-vert) 100%);
-    box-shadow: 0 0 10px rgba(138, 180, 248, 0.8);
+  @keyframes gfLoaderDotPulse {
+    0%, 100% {
+      opacity: 0.55;
+      transform: scale(0.92);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.16);
+    }
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .gf-holo-orb::before {
-      animation: gfHoloSpin 1.2s linear infinite;
+    .gf-loader-curve {
+      animation: gfLoaderCurveDraw 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
-    .gf-holo-orb::after {
-      animation: gfHoloSpinReverse 1.8s linear infinite;
+    .gf-loader-ring {
+      animation: gfLoaderCurveDraw 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
-    .gf-holo-orb-core {
-      animation: gfHoloPulse 1.6s ease-in-out infinite;
+    .gf-loader-area {
+      animation: gfLoaderAreaFade 0.95s ease-out 0.18s both;
+    }
+    .gf-loader-bar {
+      animation: gfLoaderBarScale 1.3s cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
+    }
+    .gf-loader-row {
+      animation: gfLoaderRowSlide 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .gf-loader-dot {
+      animation: gfLoaderDotPulse 1.8s ease-in-out infinite;
     }
   }
 
@@ -718,6 +816,12 @@
 .demarrage .gf-popover-in,
 .demarrage .gf-accordion-panel,
 .demarrage .gf-futuristic-beam,
+.demarrage .gf-loader-curve,
+.demarrage .gf-loader-ring,
+.demarrage .gf-loader-area,
+.demarrage .gf-loader-bar,
+.demarrage .gf-loader-row,
+.demarrage .gf-loader-dot,
 .demarrage .recharts-responsive-container,
 .demarrage .recharts-line .recharts-curve,
 .demarrage .recharts-area .recharts-curve,
@@ -756,13 +860,31 @@
 
   .gf-accordion-panel,
   .gf-subtab-indicator,
-  .gf-holo-orb::before,
-  .gf-holo-orb::after,
-  .gf-holo-orb-core,
-  .gf-holo-scanbar::after,
+  .gf-loader-curve,
+  .gf-loader-ring,
+  .gf-loader-area,
+  .gf-loader-bar,
+  .gf-loader-row,
+  .gf-loader-dot,
   .gf-futuristic-beam {
     transition: none !important;
     animation: none !important;
+  }
+
+  progress.gf-loader-progress::-webkit-progress-value {
+    animation-duration: 10s !important;
+  }
+
+  progress.gf-loader-progress::-moz-progress-bar {
+    animation-duration: 10s !important;
+  }
+
+  .gf-loader-curve,
+  .gf-loader-ring,
+  .gf-loader-row {
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
   }
 
   .gf-futuristic-beam {

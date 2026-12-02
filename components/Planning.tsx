@@ -42,6 +42,7 @@ import {
 import { BillRowEditor } from './planning/BillRowEditor';
 import { AddRecurringPanel } from './planning/AddRecurringPanel';
 import { DiscoverBillsPanel, type DiscoverScanStats } from './planning/DiscoverBillsPanel';
+import { PickTransactionsPanel } from './planning/PickTransactionsPanel';
 
 const subIcon = (payee: string): IconName => {
     const p = (payee || '').toLowerCase();
@@ -91,8 +92,11 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
 
     const [currentDate, setCurrentDate] = useState(() => new Date(refDate.getFullYear(), refDate.getMonth(), 1));
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
+    const [showPickPanel, setShowPickPanel] = useState(false);
     const [showAddPanel, setShowAddPanel] = useState(false);
     const [showDiscoverPanel, setShowDiscoverPanel] = useState(false);
+    const [inlineRenameKey, setInlineRenameKey] = useState<string | null>(null);
+    const [inlineRenameValue, setInlineRenameValue] = useState('');
     const [lastScanStats, setLastScanStats] = useState<DiscoverScanStats | null>(null);
     const [confirmClearAll, setConfirmClearAll] = useState(false);
 
@@ -241,6 +245,8 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
     };
 
     const handleSearchAndReconcile = useCallback(() => {
+        setShowPickPanel(false);
+        setShowAddPanel(false);
         setShowDiscoverPanel(true);
         if (transactions.length === 0) {
             setLastScanStats(null);
@@ -323,16 +329,85 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
             if (src && (p.sourceKey ?? '').trim().toLowerCase() === src) return false;
             return true;
         });
+        const isPureManualAbsentFromDetected = Boolean(sub.manual)
+            && !detectedByKey.has(bKey)
+            && (!src || !detectedByKey.has(src))
+            && (!mGeneric ? !detectedByKey.has(key) : true);
         setAppState({
-            dismissedSubscriptions: dismissSubscription(dismissedSubs, {
-                payee: dKey,
-                ...(srcSafe ? { sourceKey: srcSafe } : {}),
-            }),
+            dismissedSubscriptions: isPureManualAbsentFromDetected
+                ? dismissedSubs
+                : dismissSubscription(dismissedSubs, {
+                    payee: dKey,
+                    ...(srcSafe ? { sourceKey: srcSafe } : {}),
+                }),
             subscriptions: nextPinned,
         });
+        if (inlineRenameKey === stableBillId(sub)) setInlineRenameKey(null);
         setExpandedKey(null);
-        showToast(`« ${maskPayee(sub.payee, isPrivacyMode)} » écarté et marqué comme annulé.`, 'success');
-    }, [dismissedSubs, pinnedSubs, setAppState, isPrivacyMode]);
+        showToast(
+            isPureManualAbsentFromDetected
+                ? `« ${maskPayee(sub.payee, isPrivacyMode)} » supprimé.`
+                : `« ${maskPayee(sub.payee, isPrivacyMode)} » retiré de ta liste.`,
+            'success',
+        );
+    }, [dismissedSubs, pinnedSubs, detectedByKey, inlineRenameKey, setAppState, isPrivacyMode]);
+
+    const handleQuickRename = useCallback((sub: RecurringItem, nextNameRaw: string) => {
+        const trimmed = nextNameRaw.trim();
+        if (!trimmed) return;
+        const previousKey = recurringBillKey(sub) || subscriptionKey(sub);
+        const sourceKey = sub.sourceKey ?? previousKey;
+        const cadence = inferCadenceFromItem(sub);
+        const updated: RecurringItem = {
+            payee: trimmed,
+            averageAmount: sub.averageAmount,
+            dayOfMonth: sub.dayOfMonth,
+            category: sub.category,
+            lastDate: sub.lastDate,
+            yearlyCost: sub.yearlyCost,
+            kind: classifyRecurringKind(sub),
+            cadence,
+            ...(sourceKey && sourceKey !== trimmed.toLowerCase() ? { sourceKey } : {}),
+            ...(sub.manual ? { manual: true } : {}),
+        };
+        const next = upsertSubscription(pinnedSubs, updated, previousKey);
+        setAppState({ subscriptions: next });
+        setInlineRenameKey(null);
+        setInlineRenameValue('');
+        showToast(`« ${maskPayee(trimmed, isPrivacyMode)} » renommé.`, 'success');
+    }, [pinnedSubs, setAppState, isPrivacyMode]);
+
+    const handleAddPickedExpenses = useCallback((items: RecurringItem[]) => {
+        if (items.length === 0) return;
+        let nextPinned = pinnedSubs;
+        let nextDismissed = dismissedSubs;
+        for (const item of items) {
+            const prevKey = item.sourceKey ?? recurringBillKey(item);
+            nextPinned = upsertSubscription(nextPinned, item, prevKey);
+            const dKey = billDismissKey(item);
+            const sKey = subscriptionKey(item);
+            const mGeneric = isGenericBankingChannelKey(merchantKey(item.payee));
+            const srcNorm = (item.sourceKey ?? '').trim().toLowerCase();
+            nextDismissed = nextDismissed.filter((k) => {
+                const norm = k.trim().toLowerCase();
+                if (norm === dKey || (srcNorm && norm === srcNorm)) return false;
+                if (!mGeneric && norm === sKey) return false;
+                return true;
+            });
+        }
+        setAppState({
+            subscriptions: nextPinned,
+            dismissedSubscriptions: nextDismissed,
+        });
+        setShowPickPanel(false);
+        showToast(
+            items.length === 1
+                ? `« ${maskPayee(items[0].payee, isPrivacyMode)} » ajouté.`
+                /* NOMBRE-NON-MONETAIRE : nombre de dépenses ajoutées en lot */
+                : `${items.length} dépenses ajoutées à ton suivi.`,
+            'success',
+        );
+    }, [pinnedSubs, dismissedSubs, setAppState, isPrivacyMode]);
 
     const handleSaveSub = useCallback((updated: RecurringItem, previousKey: string) => {
         const next = upsertSubscription(pinnedSubs, updated, previousKey);
@@ -528,7 +603,24 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                                         </span>
                                     </button>
 
-                                    <div className="flex items-center justify-end gap-1.5 shrink-0 md:w-0 md:overflow-hidden md:group-hover:w-auto md:focus-within:w-auto">
+                                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (inlineRenameKey === rowKey) {
+                                                    setInlineRenameKey(null);
+                                                    setInlineRenameValue('');
+                                                } else {
+                                                    setInlineRenameKey(rowKey);
+                                                    setInlineRenameValue(sub.payee);
+                                                }
+                                            }}
+                                            aria-label={`Renommer ${maskedName}`}
+                                            aria-expanded={inlineRenameKey === rowKey}
+                                            className="touch-target min-h-11 text-tiny text-ink-200 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-fond hover:bg-surface-douce focus-ring"
+                                        >
+                                            Renommer
+                                        </button>
                                         {pinned ? (
                                             <button
                                                 type="button"
@@ -545,7 +637,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                                                 onClick={() => handlePinSub(sub)}
                                                 aria-label={`Épingler ${maskedName}`}
                                                 title="Épingler — garder dans ma liste"
-                                                className="touch-target min-h-11 text-tiny text-ink-200 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-fond transition-all md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 focus-ring"
+                                                className="touch-target min-h-11 text-tiny text-ink-200 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-fond hover:bg-surface-douce focus-ring"
                                             >
                                                 Épingler
                                             </button>
@@ -554,13 +646,51 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                                             type="button"
                                             onClick={() => handleDismissSub(sub)}
                                             aria-label={`${maskedName} n'est pas un abonnement`}
-                                            title="Annuler / écarter de la liste"
-                                            className="touch-target min-h-11 text-tiny text-ink-300 hover:text-erreur-texte px-3 py-1.5 rounded-full border border-bordure bg-fond transition-all md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 focus-ring"
+                                            title="Retirer de la liste"
+                                            className="touch-target min-h-11 text-tiny text-ink-300 hover:text-erreur-texte px-3 py-1.5 rounded-full border border-bordure bg-fond hover:bg-erreur-fond focus-ring"
                                         >
-                                            Écarter
+                                            Retirer
                                         </button>
                                     </div>
                                 </div>
+
+                                {inlineRenameKey === rowKey && (
+                                    <form
+                                        onSubmit={(e) => {
+                                            e.preventDefault();
+                                            handleQuickRename(sub, inlineRenameValue);
+                                        }}
+                                        className="mt-2.5 pt-2.5 border-t border-bordure flex flex-wrap items-center gap-2"
+                                    >
+                                        <input
+                                            type="text"
+                                            value={inlineRenameValue}
+                                            onChange={(e) => setInlineRenameValue(e.target.value)}
+                                            aria-label={`Nouveau nom pour ${maskedName}`}
+                                            placeholder="Nouveau nom…"
+                                            autoFocus
+                                            required
+                                            className="touch-target min-h-11 flex-1 min-w-[180px] rounded-xl border border-bordure-champ bg-fond px-3 py-1.5 text-body text-ink-50 focus-ring"
+                                        />
+                                        <button
+                                            type="submit"
+                                            disabled={!inlineRenameValue.trim()}
+                                            className="touch-target min-h-11 px-4 py-1.5 rounded-full border border-bordure-champ bg-surface text-tiny font-bold text-ink-50 hover:bg-fond disabled:opacity-50 focus-ring"
+                                        >
+                                            Valider
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setInlineRenameKey(null);
+                                                setInlineRenameValue('');
+                                            }}
+                                            className="touch-target min-h-11 px-3 py-1.5 rounded-full border border-bordure bg-fond text-tiny text-ink-300 hover:text-ink-50 focus-ring"
+                                        >
+                                            Annuler
+                                        </button>
+                                    </form>
+                                )}
 
                                 {isExpanded && (
                                     <BillRowEditor
@@ -654,16 +784,32 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                     <div className="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
+                            aria-expanded={showPickPanel}
+                            onClick={() => {
+                                setShowPickPanel((v) => !v);
+                                setShowDiscoverPanel(false);
+                                setShowAddPanel(false);
+                            }}
+                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
+                        >
+                            Choisir dans mes dépenses
+                        </button>
+                        <button
+                            type="button"
                             aria-expanded={showDiscoverPanel}
                             onClick={handleSearchAndReconcile}
-                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
+                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
                         >
                             Chercher mes charges
                         </button>
                         <button
                             type="button"
                             aria-expanded={showAddPanel}
-                            onClick={() => setShowAddPanel((v) => !v)}
+                            onClick={() => {
+                                setShowAddPanel((v) => !v);
+                                setShowPickPanel(false);
+                                setShowDiscoverPanel(false);
+                            }}
                             className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
                         >
                             + Ajouter
@@ -727,6 +873,17 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                     </div>
                 </div>
             </section>
+
+            {showPickPanel && (
+                <PickTransactionsPanel
+                    transactions={transactions}
+                    activeBills={activeSubs}
+                    refDate={refDate}
+                    isPrivacyMode={isPrivacyMode}
+                    onAddSelected={handleAddPickedExpenses}
+                    onClose={() => setShowPickPanel(false)}
+                />
+            )}
 
             {showDiscoverPanel && (
                 <DiscoverBillsPanel
