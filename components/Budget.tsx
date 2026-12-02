@@ -1217,7 +1217,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
                 <div className="flex flex-col gap-5 min-w-0">
                     {/* Score de santé financière unifié dans l'onglet principal Budget */}
-                    <div data-focus-section="sante">
+                    <div data-focus-section="sante" className="gf-cv-section">
                         <HealthIndicator compact />
                     </div>
                     {/* Phase D'.3 — Détail fiscal (fed + QC + RRQ + AE + RQAP) aligné en priorité
@@ -1243,19 +1243,19 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                         {!isPrivacyMode && fiscalBreakdown.grossDisplay > 0 && (
                             <div className="h-3 w-full rounded-full bg-surface-douce overflow-hidden flex gap-0.5 p-0.5 gf-bar-grow" aria-hidden="true">
                                 <div
-                                    className="h-full rounded-l-full bg-succes-texte transition-all"
+                                    className="h-full rounded-l-full bg-succes-texte transition-[width]"
                                     // MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode
                                     style={{ width: `${Math.max(0, Math.min(100, (fiscalBreakdown.netDisplay / fiscalBreakdown.grossDisplay) * 100))}%` }}
                                     title="Revenu net disponible"
                                 />
                                 <div
-                                    className="h-full bg-erreur-texte transition-all"
+                                    className="h-full bg-erreur-texte transition-[width]"
                                     // MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode
                                     style={{ width: `${Math.max(0, Math.min(100, ((fiscalBreakdown.fedTaxDisplay + fiscalBreakdown.qcTaxDisplay) / fiscalBreakdown.grossDisplay) * 100))}%` }}
                                     title="Impôts fédéral + Québec"
                                 />
                                 <div
-                                    className="h-full rounded-r-full bg-alerte-texte transition-all"
+                                    className="h-full rounded-r-full bg-alerte-texte transition-[width]"
                                     // MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode
                                     style={{ width: `${Math.max(0, Math.min(100, ((fiscalBreakdown.rrqDisplay + fiscalBreakdown.aeRqapDisplay) / fiscalBreakdown.grossDisplay) * 100))}%` }}
                                     title="RRQ + AE + RQAP"

@@ -466,7 +466,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                             <li
                                 key={rowKey}
                                 data-bill-key={rowKey}
-                                className={`gf-row group rounded-xl border p-3 transition-colors ${
+                                className={`gf-row gf-cv-row group rounded-xl border p-3 transition-colors ${
                                     isExpanded
                                         ? 'border-bordure-champ bg-surface-douce'
                                         : isInactive

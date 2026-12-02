@@ -170,33 +170,6 @@ export const Layout: React.FC<LayoutProps> = ({
 
       <div role="status" aria-live="polite" className="sr-only">{annonceRoute}</div>
 
-      <style>{`
-        .privacy-active .privacy-blur {
-            filter: blur(8px) !important;
-            opacity: 0.5 !important;
-            transition: all 0.3s ease;
-            user-select: none !important;
-        }
-        .privacy-active table td:nth-child(n+2):not(:last-child) {
-            filter: blur(5px) !important;
-            opacity: 0.6 !important;
-        }
-        .privacy-active .recharts-cartesian-axis-tick-value tspan,
-        .privacy-active .recharts-tooltip-item-value,
-        .privacy-active .recharts-tooltip-label,
-        .privacy-active .recharts-legend-item-text {
-            filter: blur(6px) !important;
-            opacity: 0.3 !important;
-            color: transparent !important;
-        }
-        .privacy-active input[type="number"],
-        .privacy-active input[type="range"] + span,
-        .privacy-active .font-mono {
-            filter: blur(6px) !important;
-            opacity: 0.6 !important;
-        }
-      `}</style>
-
       {/* Barre latérale bureau (≥ lg) : repliable, icônes + indicateurs animés + préchargement au survol */}
       <aside data-vt-shell="sidebar" className={`hidden lg:flex fixed top-0 left-0 bottom-0 z-40 ${largeurSidebar} flex-col gap-2.5 bg-fond border-r border-bordure px-3 pb-3 transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] pt-3.5`}>
         <div className="flex items-center justify-between px-1.5" title={`v${__APP_VERSION__} • ${__GIT_SHA__} — build ${__BUILD_DATE__}`}>

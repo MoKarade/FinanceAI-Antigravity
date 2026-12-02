@@ -101,11 +101,14 @@ describe('viewTransition', () => {
             new Promise<void>((r) => { resolveFirstFinished = r; }),
             new Promise<void>((r) => { resolveSecondFinished = r; }),
         ];
+        const skipFirst = vi.fn();
+        const skipSecond = vi.fn();
+        const skipQueue = [skipFirst, skipSecond];
 
         const callbacks: Array<() => Promise<void>> = [];
         (document as unknown as { startViewTransition?: unknown }).startViewTransition = vi.fn((cb: () => Promise<void>) => {
             callbacks.push(cb);
-            return { finished: finishedQueue.shift()! };
+            return { finished: finishedQueue.shift()!, skipTransition: skipQueue.shift() };
         });
 
         const order: string[] = [];
@@ -120,12 +123,14 @@ describe('viewTransition', () => {
         expect(document.documentElement.classList.contains('vt-tab-switching')).toBe(true);
         expect(document.documentElement.dataset.vtDir).toBe('forward');
 
-        // Deuxième clic avant la fin du premier
+        // Deuxième clic avant la fin du premier : annule l'animation précédente sans bloquer
         runViewTransition(() => order.push('u2'), {
             direction: 'backward',
             prepare: async () => { order.push('p2'); },
             onFinished: onFinished2,
         });
+        expect(skipFirst).toHaveBeenCalledOnce();
+        expect(skipSecond).not.toHaveBeenCalled();
         expect(document.documentElement.dataset.vtDir).toBe('backward');
 
         await callbacks[0]();

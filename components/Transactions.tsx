@@ -938,8 +938,8 @@ export const Transactions: React.FC<TransactionsProps> = ({
             {!isPrivacyMode && (moisCourant.entrees > 0 || Math.abs(moisCourant.sorties) > 0) && (
                 <div className="h-2 w-full rounded-full bg-surfaceHighlight overflow-hidden flex gap-0.5 p-0.5 gf-bar-grow" aria-hidden="true">
                     {/* MONTANT-MASQUE-AILLEURS : bloc entier sous !isPrivacyMode */}
-                    <div className="h-full rounded-l-full bg-succes-texte transition-all" style={{ width: `${pctEntreesMois}%` }} />
-                    <div className="h-full rounded-r-full bg-erreur-texte transition-all" style={{ width: `${pctSortiesMois}%` }} />
+                    <div className="h-full rounded-l-full bg-succes-texte transition-[width]" style={{ width: `${pctEntreesMois}%` }} />
+                    <div className="h-full rounded-r-full bg-erreur-texte transition-[width]" style={{ width: `${pctSortiesMois}%` }} />
                 </div>
             )}
             <dl className="gf-quote-strip grid-cols-3 rounded-xl overflow-hidden text-tiny">
@@ -1195,8 +1195,8 @@ export const Transactions: React.FC<TransactionsProps> = ({
                                                 <span className="text-tiny font-mono text-ink-400 shrink-0">{matchCount}×</span>
                                                 <Icon name="chevron-right" size={12} className="text-ink-500 hidden sm:inline shrink-0" />
                                                 <PrivateText quoi="categorie" className="text-ink-100 bg-bordure px-2 py-0.5 rounded-sm font-bold truncate max-w-[120px]">{rule.category}</PrivateText>
-                                                <button onClick={() => handleApplyRuleNow(rule)} aria-label={`Appliquer la règle ${maskPayee(rule.pattern, isPrivacyMode)}`} className="md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 text-ink-300 hover:text-primary transition-all text-tiny font-bold ml-1">Appliquer</button>
-                                                <button onClick={() => setConfirmDeleteRuleId(rule.id)} aria-label={`Supprimer la règle ${maskPayee(rule.pattern, isPrivacyMode)}`} className="md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 inline-flex text-danger-400 hover:text-danger-500 transition-all ml-1 p-2 -m-1"><Icon name="close" size={13} /></button>
+                                                <button onClick={() => handleApplyRuleNow(rule)} aria-label={`Appliquer la règle ${maskPayee(rule.pattern, isPrivacyMode)}`} className="md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 text-ink-300 hover:text-primary transition-[opacity,color] text-tiny font-bold ml-1">Appliquer</button>
+                                                <button onClick={() => setConfirmDeleteRuleId(rule.id)} aria-label={`Supprimer la règle ${maskPayee(rule.pattern, isPrivacyMode)}`} className="md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 inline-flex text-danger-400 hover:text-danger-500 transition-[opacity,color] ml-1 p-2 -m-1"><Icon name="close" size={13} /></button>
                                             </div>
                                             );
                                         })}
@@ -1462,7 +1462,7 @@ export const Transactions: React.FC<TransactionsProps> = ({
                                         title={showDuplicates
                                             ? 'Masquer à nouveau les transactions exclues des calculs'
                                             : 'Ces transactions existent toujours : elles sont seulement exclues des calculs et cachées de la liste'}
-                                        className={`touch-target gf-chip inline-flex items-center px-3 py-1.5 rounded-full text-meta font-bold transition-all border whitespace-nowrap ${showDuplicates ? 'bg-warning-500/20 border-warning-500 text-warning-400' : 'bg-surface-douce border-bordure text-ink-300'}`}
+                                        className={`touch-target gf-chip inline-flex items-center px-3 py-1.5 rounded-full text-meta font-bold transition-colors border whitespace-nowrap ${showDuplicates ? 'bg-warning-500/20 border-warning-500 text-warning-400' : 'bg-surface-douce border-bordure text-ink-300'}`}
                                     >
                                         {markedDuplicateCount} exclue{markedDuplicateCount > 1 ? 's' : ''} — {showDuplicates ? 'masquer' : 'afficher'}
                                     </button>
@@ -1580,7 +1580,7 @@ export const Transactions: React.FC<TransactionsProps> = ({
                                                     const isUncat = isUncategorizedCategory(t.category);
                                                     const needsReview = isTransactionNeedsReview(t);
                                                     return (
-                                                        <li key={t.id} className={`gf-row flex items-center gap-3 py-2.5 px-2 -mx-2 rounded-lg border-b border-bordure transition-colors ${selectedIds.has(t.id) ? 'bg-primary/10' : ''}`}>
+                                                        <li key={t.id} className={`gf-row gf-cv-row flex items-center gap-3 py-2.5 px-2 -mx-2 rounded-lg border-b border-bordure transition-colors ${selectedIds.has(t.id) ? 'bg-primary/10' : ''}`}>
                                                             {modeSelection && (
                                                                 <input
                                                                     type="checkbox"
@@ -1689,7 +1689,7 @@ export const Transactions: React.FC<TransactionsProps> = ({
                                         return (
                                             <tr
                                                 key={t.id}
-                                                className={`gf-row h-12 border-t border-bordure transition-colors ${selectedIds.has(t.id) ? 'bg-primary/10' : ''}`}
+                                                className={`gf-row gf-cv-row h-12 border-t border-bordure transition-colors ${selectedIds.has(t.id) ? 'bg-primary/10' : ''}`}
                                                 // En mode sélection, un clic sur la ligne la coche (Maj-clic = plage), sauf sur ses contrôles.
                                                 onClick={modeSelection ? (e) => { if (!['BUTTON', 'SELECT', 'OPTION', 'INPUT'].includes((e.target as HTMLElement).tagName)) handleSelectOne(t.id, e.shiftKey); } : undefined}
                                             >

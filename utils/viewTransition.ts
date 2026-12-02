@@ -6,6 +6,7 @@ export type TabTransitionDirection = 'forward' | 'backward' | 'fade';
 
 interface ViewTransitionLike {
     finished: Promise<void>;
+    skipTransition?: () => void;
 }
 
 type DocumentWithViewTransition = Document & {
@@ -13,6 +14,7 @@ type DocumentWithViewTransition = Document & {
 };
 
 let transitionSeq = 0;
+let activeTransition: ViewTransitionLike | null = null;
 
 function normalizeNavTab(tab: Tab): Tab {
     if (tab === Tab.REAL_ESTATE_PROJECTS) return Tab.REAL_ESTATE;
@@ -82,6 +84,12 @@ export function runViewTransition(update: () => void, options?: RunViewTransitio
     };
 
     try {
+        activeTransition?.skipTransition?.();
+    } catch {
+        /* ignore if transition already skipped */
+    }
+
+    try {
         const vt = doc.startViewTransition!(async () => {
             try {
                 if (options?.prepare) {
@@ -91,15 +99,18 @@ export function runViewTransition(update: () => void, options?: RunViewTransitio
                 applyUpdate();
             }
         });
+        activeTransition = vt;
 
         Promise.resolve(vt?.finished).finally(() => {
             if (seq === transitionSeq) {
+                activeTransition = null;
                 clearTransitionClasses();
             }
             options?.onFinished?.();
         });
     } catch {
         if (seq === transitionSeq) {
+            activeTransition = null;
             clearTransitionClasses();
         }
         if (!applied) {

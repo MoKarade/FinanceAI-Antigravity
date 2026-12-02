@@ -49,7 +49,7 @@ export const App: React.FC = () => {
             () => setActiveTab(tab),
             {
                 direction,
-                prepare: () => waitForTabPrefetch(tab, 150),
+                prepare: () => waitForTabPrefetch(tab, 45),
                 onFinished: () => {
                     const mainEl = document.getElementById('main');
                     if (mainEl) mainEl.focus({ preventScroll: true });
