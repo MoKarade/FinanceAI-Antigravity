@@ -247,9 +247,12 @@ export const FinancialGoalProgressRing: React.FC<FinancialGoalProgressRingProps>
                             strokeDasharray={circonference}
                             // MONTANT-MASQUE-AILLEURS : jauge accompagnant le pourcentage sous PrivateAmount
                             strokeDashoffset={dashOffset}
+                            className="gf-ring-draw"
                             style={{
                                 transition: 'stroke-dashoffset 0.85s cubic-bezier(0.16, 1, 0.3, 1)',
-                            }}
+                                '--gf-ring-circ': circonference,
+                                '--gf-ring-target': dashOffset,
+                            } as React.CSSProperties}
                         />
                     )}
                 </svg>
@@ -307,9 +310,12 @@ export const FinancialGoalProgressRing: React.FC<FinancialGoalProgressRingProps>
                             strokeDasharray={circonference}
                             // MONTANT-MASQUE-AILLEURS : jauge accompagnant le pourcentage sous PrivateAmount
                             strokeDashoffset={dashOffset}
+                            className="gf-ring-draw"
                             style={{
                                 transition: 'stroke-dashoffset 0.85s cubic-bezier(0.16, 1, 0.3, 1)',
-                            }}
+                                '--gf-ring-circ': circonference,
+                                '--gf-ring-target': dashOffset,
+                            } as React.CSSProperties}
                         />
                     )}
                 </svg>

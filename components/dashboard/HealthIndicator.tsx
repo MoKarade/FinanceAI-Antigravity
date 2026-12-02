@@ -169,11 +169,12 @@ export const HealthIndicator: React.FC<{ className?: string; compact?: boolean }
                                 cy={center}
                                 r={RADIUS}
                                 fill="none"
-                                className={`${colors.ring} transition-all duration-700`}
+                                className={`${colors.ring} ${totalScore !== null && !isPrivacyMode ? 'gf-ring-draw' : ''} transition-[stroke-dashoffset,stroke] duration-700`}
                                 strokeWidth={strokeWidth}
                                 strokeDasharray={CIRCUMFERENCE}
                                 /* MONTANT-MASQUE-AILLEURS : `dashOffset` vaut CIRCUMFERENCE (anneau vide) en mode discret, voir plus haut */
                                 strokeDashoffset={dashOffset}
+                                style={totalScore !== null && !isPrivacyMode ? ({ '--gf-ring-circ': CIRCUMFERENCE, '--gf-ring-target': dashOffset } as React.CSSProperties) : undefined}
                                 strokeLinecap="round"
                             />
                         </svg>

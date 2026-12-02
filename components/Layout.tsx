@@ -105,6 +105,10 @@ export const Layout: React.FC<LayoutProps> = ({
   const isNavActive = (tab: Tab) => navItemOfTab(activeTab)?.tab === tab;
   const itemsMobilePlus = MOBILE_PLUS_GROUPS;
   const surPagePlus = !MOBILE_BAR_TABS.includes(navItemOfTab(activeTab)?.tab ?? activeTab);
+  const matchedMobileIdx = MOBILE_BAR_TABS.findIndex(
+    (tab) => activeTab === tab || Boolean(navItemOfTab(tab)?.alsoActiveFor?.includes(activeTab)),
+  );
+  const activeMobileIdx = showMobileDrawer || surPagePlus ? 4 : matchedMobileIdx >= 0 ? matchedMobileIdx : 0;
 
   const groupeActif = isPlanningTab(activeTab)
     ? { label: 'Planification' }
@@ -217,7 +221,7 @@ export const Layout: React.FC<LayoutProps> = ({
                       size={16}
                       aria-hidden="true"
                       className={`shrink-0 ${
-                        actif ? 'text-repere' : 'text-ink-400 group-hover:text-ink-100'
+                        actif ? 'gf-nav-icon-active text-repere' : 'text-ink-400 group-hover:text-ink-100'
                       }`}
                     />
                     {item.label}
@@ -439,6 +443,11 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Barre du bas (mobile, < lg) : Accueil, Futur, Placements, Budget, Plus. Cibles ≥ 44 px. */}
       <nav aria-label="Navigation mobile" className="lg:hidden fixed bottom-0 left-0 right-0 h-[64px] z-100 grid grid-cols-5 px-1.5 pt-1 pb-1.5 pb-safe bg-fond/95 backdrop-blur-md border-t border-bordure">
+        <span
+          aria-hidden="true"
+          className="gf-mobile-nav-indicator"
+          style={{ transform: `translateX(${activeMobileIdx * 100}%)` }}
+        />
         {MOBILE_BAR_TABS.map((tab) => {
           const item = navItemOfTab(tab)!;
           const isCurrent = activeTab === tab || Boolean(item.alsoActiveFor?.includes(activeTab));
@@ -452,9 +461,9 @@ export const Layout: React.FC<LayoutProps> = ({
               onMouseEnter={() => void prefetchTab(tab)}
               onTouchStart={() => void prefetchTab(tab)}
               aria-current={isCurrent ? 'page' : undefined}
-              className={`touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring rounded-xl ${actif ? 'text-ink-50 font-semibold bg-repere-doux border border-bordure' : 'text-ink-400 hover:text-ink-200'}`}
+              className={`relative z-1 touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] active:scale-[0.98] transition-[color,transform] duration-150 focus-ring rounded-xl ${actif ? 'text-ink-50 font-semibold' : 'text-ink-400 hover:text-ink-200'}`}
             >
-              <Icon name={item.icon} size={20} aria-hidden="true" className={actif ? 'text-repere' : ''} />
+              <Icon name={item.icon} size={20} aria-hidden="true" className={actif ? 'gf-nav-icon-active text-repere' : ''} />
               {item.label}
             </button>
           );
@@ -464,9 +473,9 @@ export const Layout: React.FC<LayoutProps> = ({
           onClick={() => setShowMobileDrawer((v) => !v)}
           aria-label="Plus d'options"
           aria-expanded={showMobileDrawer}
-          className={`touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] active:scale-[0.98] transition-[background-color,color,border-color,transform] duration-150 focus-ring rounded-xl ${showMobileDrawer || surPagePlus ? 'text-ink-50 font-semibold bg-repere-doux border border-bordure' : 'text-ink-400 hover:text-ink-200'}`}
+          className={`relative z-1 touch-target flex flex-col items-center justify-center gap-0.5 text-[11px] active:scale-[0.98] transition-[color,transform] duration-150 focus-ring rounded-xl ${showMobileDrawer || surPagePlus ? 'text-ink-50 font-semibold' : 'text-ink-400 hover:text-ink-200'}`}
         >
-          <Icon name="more" size={20} aria-hidden="true" className={showMobileDrawer || surPagePlus ? 'text-repere' : ''} />
+          <Icon name="more" size={20} aria-hidden="true" className={showMobileDrawer || surPagePlus ? 'gf-nav-icon-active text-repere' : ''} />
           Plus
         </button>
       </nav>
@@ -568,9 +577,9 @@ export const Layout: React.FC<LayoutProps> = ({
           data-vt-shell="ai-fab"
           onClick={() => setShowGeminiModal(true)}
           aria-label="Ouvrir le conseiller financier Gemini"
-          className="touch-target min-h-11 gf-fab-in fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:right-6 md:bottom-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-surface border border-bordure-champ text-ink-50 hover:bg-surface-douce shadow-lg text-meta font-semibold active:scale-95 transition-[background-color,border-color,box-shadow,transform] duration-150 focus-ring cursor-pointer"
+          className="touch-target min-h-11 gf-fab-in gf-ai-fab gf-btn-spring fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:right-6 md:bottom-6 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-surface border border-bordure-champ text-ink-50 hover:bg-surface-douce shadow-lg text-meta font-semibold active:scale-95 transition-[background-color,border-color,box-shadow,transform] duration-150 focus-ring cursor-pointer"
         >
-          <Icon name="sparkles" size={16} className="text-repere shrink-0" aria-hidden="true" />
+          <Icon name="sparkles" size={16} className="gf-sparkle-float text-repere shrink-0" aria-hidden="true" />
           <span>Conseiller IA</span>
         </button>
       )}

@@ -1222,7 +1222,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                     </div>
                     {/* Phase D'.3 — Détail fiscal (fed + QC + RRQ + AE + RQAP) aligné en priorité
                         sur la paie réelle détectée dans les transactions, avec repli sur le Profil. */}
-                    <section aria-labelledby="sante-budget-titre" className="gf-terminal-card rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">
+                    <section aria-labelledby="sante-budget-titre" className="gf-terminal-card gf-scroll-reveal rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">
                         <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                                 <h2 id="sante-budget-titre" className="text-[16px] font-semibold text-ink-50">
@@ -1307,7 +1307,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
 
                     {/* Capacité d'épargne : vue épurée en solo (revenu réel vs dépenses prévues + taux),
                         et ventilation détaillée par conjoint en mode couple. */}
-                    <section aria-labelledby="epargne-possible-titre" className="gf-terminal-card rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">
+                    <section aria-labelledby="epargne-possible-titre" className="gf-terminal-card gf-scroll-reveal rounded-2xl bg-surface border border-bordure p-4 lg:p-5 flex flex-col gap-3">
                         <div className="flex items-center justify-between gap-2">
                             <h2 id="epargne-possible-titre" className="text-[16px] font-semibold text-ink-50">Épargne possible</h2>
                             <span className={`px-2.5 py-0.5 rounded-full font-mono text-[15px] font-bold ${coupleAnalysis.totalSavings >= 0 ? 'gf-delta-up text-succes-texte' : 'gf-delta-down text-erreur-texte'}`}>

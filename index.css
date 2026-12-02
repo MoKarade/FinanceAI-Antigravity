@@ -336,63 +336,63 @@
       animation: fadeInOpacity 0.2s ease-out backwards;
     }
   }
+  /* Durée 0s (jamais `animation: none`) : évite que le retrait de `vt-tab-switching` ne rejoue `fadeInOpacity` (flash à opacity:0). */
   html.vt-tab-switching .animate-tab-in,
-  html.vt-tab-switching .animate-premium-in,
-  html.vt-tab-switching .stagger-in > *,
-  html.vt-tab-switching .gf-spring-grid > *,
-  html.vt-tab-switching .gf-quote-strip > *,
-  html.vt-tab-switching .gf-market-banner > * {
-    animation: none;
+  html.vt-tab-switching .animate-premium-in {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
   }
 
   /* LUXE — entrée chorégraphiée GPU en cascade (`backwards` libère transform après l'entrée) */
   @keyframes cardRise {
     0% {
       opacity: 0;
-      translate: 0 6px;
+      translate: 0 14px;
+      scale: 0.985;
     }
     100% {
       opacity: 1;
       translate: 0 0;
+      scale: 1;
     }
   }
   @media (prefers-reduced-motion: no-preference) {
     .stagger-in > *,
     .gf-spring-grid > * {
-      animation: cardRise 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      animation: cardRise 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards;
     }
   }
   .stagger-in > *:nth-child(1),
   .gf-spring-grid > *:nth-child(1) {
-    animation-delay: 0.015s;
+    animation-delay: 0.025s;
   }
   .stagger-in > *:nth-child(2),
   .gf-spring-grid > *:nth-child(2) {
-    animation-delay: 0.03s;
+    animation-delay: 0.05s;
   }
   .stagger-in > *:nth-child(3),
   .gf-spring-grid > *:nth-child(3) {
-    animation-delay: 0.045s;
+    animation-delay: 0.075s;
   }
   .stagger-in > *:nth-child(4),
   .gf-spring-grid > *:nth-child(4) {
-    animation-delay: 0.06s;
+    animation-delay: 0.1s;
   }
   .stagger-in > *:nth-child(5),
   .gf-spring-grid > *:nth-child(5) {
-    animation-delay: 0.075s;
+    animation-delay: 0.125s;
   }
   .stagger-in > *:nth-child(6),
   .gf-spring-grid > *:nth-child(6) {
-    animation-delay: 0.085s;
+    animation-delay: 0.15s;
   }
   .stagger-in > *:nth-child(7),
   .gf-spring-grid > *:nth-child(7) {
-    animation-delay: 0.09s;
+    animation-delay: 0.17s;
   }
   .stagger-in > *:nth-child(n + 8),
   .gf-spring-grid > *:nth-child(n + 8) {
-    animation-delay: 0.09s;
+    animation-delay: 0.18s;
   }
   /* Garde-fou : un enfant direct en position:fixed (overlay/modale) ne doit PAS
    hériter du transform transitoire — sinon son positionnement viewport casse.
@@ -685,12 +685,59 @@
     }
   }
 
+  @keyframes gfLoaderCurveBreath {
+    0%, 100% {
+      opacity: 0.85;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes gfLoaderScanSweep {
+    0% {
+      opacity: 0;
+      transform: translate3d(-100%, 0, 0);
+    }
+    18% {
+      opacity: 0.9;
+    }
+    82% {
+      opacity: 0.9;
+    }
+    100% {
+      opacity: 0;
+      transform: translate3d(260%, 0, 0);
+    }
+  }
+
+  .gf-loader-scan {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 38%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(138, 180, 248, 0.09) 48%,
+      rgba(129, 201, 149, 0.07) 64%,
+      transparent 100%
+    );
+    pointer-events: none;
+    opacity: 0;
+    z-index: 1;
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .gf-loader-curve {
-      animation: gfLoaderCurveDraw 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      animation:
+        gfLoaderCurveDraw 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+        gfLoaderCurveBreath 2.6s ease-in-out 1.55s infinite;
     }
     .gf-loader-ring {
-      animation: gfLoaderCurveDraw 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      animation:
+        gfLoaderCurveDraw 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+        gfLoaderCurveBreath 2.6s ease-in-out 1.55s infinite;
     }
     .gf-loader-area {
       animation: gfLoaderAreaFade 1s ease-out 0.18s both;
@@ -698,26 +745,44 @@
     .gf-loader-bar {
       animation: gfLoaderBarScale 1.3s cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
     }
+    .gf-loader-bar-d0 { animation-delay: 0ms; }
+    .gf-loader-bar-d1 { animation-delay: 90ms; }
+    .gf-loader-bar-d2 { animation-delay: 180ms; }
+    .gf-loader-bar-d3 { animation-delay: 270ms; }
+    .gf-loader-bar-d4 { animation-delay: 360ms; }
     .gf-loader-row {
       animation: gfLoaderRowSlide 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
     .gf-loader-dot {
       animation: gfLoaderDotPulse 1.8s ease-in-out infinite;
     }
+    .gf-loader-dot-d0 { animation-delay: 0ms; }
+    .gf-loader-dot-d1 { animation-delay: 220ms; }
+    .gf-loader-dot-d2 { animation-delay: 440ms; }
+    .gf-loader-dot-d3 { animation-delay: 660ms; }
     .gf-loader-dot-halo {
       animation: gfLoaderHaloPulse 2.1s ease-in-out infinite;
     }
+    .gf-loader-scan {
+      animation: gfLoaderScanSweep 2.2s ease-in-out infinite;
+    }
   }
 
-  /* Sprint 2 H5 — Toast slide-in animation (remplace framer-motion, économie -80KB gzip). */
-  @keyframes toast-slide-in {
+  /* Sprint 2 H5 — Toast slide-in animation (ressort sur transform + fondu séparé sans overshoot). */
+  @keyframes toast-slide-move {
+    from {
+      transform: translateX(44px) scale(0.92);
+    }
+    to {
+      transform: translateX(0) scale(1);
+    }
+  }
+  @keyframes toast-fade-in {
     from {
       opacity: 0;
-      transform: translateX(50px) scale(0.9);
     }
     to {
       opacity: 1;
-      transform: translateX(0) scale(1);
     }
   }
   @keyframes toast-slide-out {
@@ -730,12 +795,40 @@
       transform: scale(0.9);
     }
   }
+  @keyframes gfToastTimer {
+    from {
+      transform: scaleX(1);
+    }
+    to {
+      transform: scaleX(0);
+    }
+  }
   .animate-toast-in {
-    animation: toast-slide-in 0.3s
-      var(--ease-out-back, cubic-bezier(0.34, 1.56, 0.64, 1)) forwards;
+    animation:
+      toast-slide-move 0.38s cubic-bezier(0.22, 1, 0.36, 1) both,
+      toast-fade-in 0.18s ease-out both;
+    animation-timing-function: linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1), ease-out;
   }
   .animate-toast-out {
     animation: toast-slide-out 0.2s ease-out forwards;
+  }
+  .gf-toast-timer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--gf-bleu);
+    transform-origin: left center;
+    opacity: 0.72;
+    pointer-events: none;
+    animation: gfToastTimer 4s linear forwards;
+  }
+  [data-toast-type='success'] .gf-toast-timer {
+    background: var(--succes-texte);
+  }
+  [data-toast-type='error'] .gf-toast-timer {
+    background: var(--erreur-texte);
   }
 
   /* Mode test — bordure orange permanente sur le viewport pour éviter d'oublier
@@ -850,6 +943,15 @@
 .demarrage .gf-loader-row,
 .demarrage .gf-loader-dot,
 .demarrage .gf-loader-dot-halo,
+.demarrage .gf-loader-scan,
+.demarrage .gf-page-header::after,
+.demarrage .gf-nav-icon-active,
+.demarrage .gf-ring-draw,
+.demarrage .gf-scroll-reveal,
+.demarrage .gf-ai-fab::before,
+.demarrage .gf-sparkle-float,
+.demarrage .gf-toast-timer,
+.demarrage .gf-bar-grow > *::after,
 .demarrage .recharts-responsive-container,
 .demarrage .recharts-line .recharts-curve,
 .demarrage .recharts-area .recharts-curve,
@@ -888,6 +990,17 @@
 
   .gf-accordion-panel,
   .gf-subtab-indicator,
+  .gf-mobile-nav-indicator,
+  .gf-btn-spring,
+  .gf-chevron-spring,
+  .gf-nav-icon-active,
+  .gf-ring-draw,
+  .gf-scroll-reveal,
+  .gf-ai-fab::before,
+  .gf-sparkle-float,
+  .gf-page-header::after,
+  .gf-bar-grow > *::after,
+  .gf-toast-timer,
   .gf-loader-curve,
   .gf-loader-ring,
   .gf-loader-area,
@@ -895,9 +1008,16 @@
   .gf-loader-row,
   .gf-loader-dot,
   .gf-loader-dot-halo,
+  .gf-loader-scan,
   .gf-futuristic-beam {
     transition: none !important;
     animation: none !important;
+  }
+
+  .gf-scroll-reveal {
+    opacity: 1 !important;
+    translate: none !important;
+    scale: none !important;
   }
 
   progress.gf-loader-progress::-webkit-progress-value {
@@ -1262,11 +1382,23 @@
 @keyframes gfNavBarIn {
   0% {
     opacity: 0;
-    transform: scaleY(0.35);
+    transform: scaleY(0.2);
   }
   100% {
     opacity: 1;
     transform: scaleY(1);
+  }
+}
+
+@keyframes gfNavIconPop {
+  0% {
+    transform: scale(0.84);
+  }
+  55% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
   }
 }
 
@@ -1283,7 +1415,96 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .gf-nav-item-active::before {
-    animation: gfNavBarIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: gfNavBarIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation-timing-function: linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1);
+  }
+  .gf-nav-icon-active {
+    transform-origin: center;
+    animation: gfNavIconPop 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+/* Indicateur coulissant de navigation mobile */
+.gf-mobile-nav-indicator {
+  position: absolute;
+  inset: 4px auto 6px 6px;
+  width: calc((100% - 12px) / 5);
+  border-radius: 0.75rem;
+  background-color: var(--repere-doux);
+  border: 1px solid var(--bordure);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  transition-timing-function: linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1);
+}
+
+/* Ressort tactile sur boutons et chevrons (zéro élévation hover) */
+.gf-btn-spring {
+  transition-property: background-color, border-color, color, filter, transform, scale;
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-timing-function: ease-out, ease-out, ease-out, ease-out, linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1), linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-btn-spring:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+}
+
+.gf-chevron-spring {
+  display: inline-block;
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  transition-timing-function: linear(0, 0.42 16%, 1.08 40%, 0.98 66%, 1);
+}
+
+/* FAB Conseiller IA animé en permanence avec discrétion */
+@keyframes gfFabHorizon {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scaleX(0.68);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes gfSparkleFloat {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.1) rotate(8deg);
+  }
+}
+
+.gf-ai-fab {
+  overflow: hidden;
+  box-shadow:
+    0 10px 26px -6px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(138, 180, 248, 0.22);
+}
+
+.gf-ai-fab::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: 12%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gf-bleu), var(--gf-vert), transparent);
+  opacity: 0.72;
+  transform-origin: center;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-ai-fab::before {
+    animation: gfFabHorizon 3.6s ease-in-out infinite;
+  }
+  .gf-sparkle-float {
+    transform-origin: center;
+    animation: gfSparkleFloat 3.2s ease-in-out infinite;
   }
 }
 
@@ -1306,11 +1527,13 @@
 
 @keyframes gfChartReveal {
   0% {
-    opacity: 0;
-    translate: 0 8px;
+    opacity: 0.3;
+    clip-path: inset(0 100% 0 0);
+    translate: 0 6px;
   }
   100% {
     opacity: 1;
+    clip-path: inset(0 0 0 0);
     translate: 0 0;
   }
 }
@@ -1321,7 +1544,46 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .gf-chart-enter {
-    animation: gfChartReveal 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: gfChartReveal 0.58s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+}
+
+/* ── Anneaux SVG animés (Score de santé, Objectifs) ── */
+@keyframes gfRingDraw {
+  from {
+    stroke-dashoffset: var(--gf-ring-circ, 280);
+  }
+  to {
+    stroke-dashoffset: var(--gf-ring-target, 0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-ring-draw {
+    animation: gfRingDraw 0.9s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+}
+
+/* ── Révélation au défilement (Scroll-driven CSS natif, amélioration progressive) ── */
+@media (prefers-reduced-motion: no-preference) {
+  @supports ((animation-timeline: view()) and (animation-range: entry)) {
+    @keyframes gfScrollReveal {
+      from {
+        opacity: 0.25;
+        translate: 0 22px;
+        scale: 0.985;
+      }
+      to {
+        opacity: 1;
+        translate: 0 0;
+        scale: 1;
+      }
+    }
+    .gf-scroll-reveal {
+      animation: gfScrollReveal auto linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 18%;
+    }
   }
 }
 
@@ -1337,9 +1599,34 @@
   }
 }
 
+@keyframes gfBarSheen {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(120%, 0, 0);
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .gf-bar-grow > * {
-    animation: gfBarGrow 0.38s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    position: relative;
+    overflow: hidden;
+    animation: gfBarGrow 0.52s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .gf-bar-grow > *:nth-child(2) {
+    animation-delay: 0.06s;
+  }
+  .gf-bar-grow > *:nth-child(3) {
+    animation-delay: 0.12s;
+  }
+  .gf-bar-grow > *::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+    pointer-events: none;
+    animation: gfBarSheen 0.85s ease-out 0.25s 1 both;
   }
 }
 
@@ -1453,6 +1740,17 @@
 }
 
 /* ── En-tête de Cote par Page (Google Finance Quote Header) ── */
+@keyframes gfHeaderLineIn {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 0.55;
+    transform: scaleX(1);
+  }
+}
+
 .gf-page-header {
   position: relative;
   overflow: hidden;
@@ -1463,19 +1761,58 @@
   transition: border-color 0.2s ease;
 }
 
+.gf-page-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, var(--gf-bleu), var(--gf-vert), transparent 85%);
+  transform-origin: left center;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gf-page-header::after {
+    animation: gfHeaderLineIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+}
+
 .gf-terminal-card {
   position: relative;
   overflow: hidden;
   border-radius: 1rem;
   background-color: var(--surface);
   border: 1px solid var(--bordure);
+  transition: border-color 0.2s ease;
+}
+
+.gf-terminal-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: 2%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(138, 180, 248, 0.55), rgba(129, 201, 149, 0.45), transparent);
+  opacity: 0;
+  transform: scaleX(0.45);
+  transform-origin: center;
   transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
+    opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+  z-index: 2;
 }
 
 .gf-terminal-card:hover {
   border-color: rgba(138, 180, 248, 0.24);
+}
+
+.gf-terminal-card:hover::before {
+  opacity: 1;
+  transform: scaleX(1);
 }
 
 .gf-mobile-swipe {
@@ -1603,9 +1940,10 @@
   pointer-events: none;
   z-index: 0;
   transition:
-    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  transition-timing-function: linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1), linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1), cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .gf-subtab-pill {
@@ -1652,27 +1990,23 @@
   }
 }
 
-@keyframes gfModalIn {
+@keyframes gfModalMoveIn {
   0% {
-    opacity: 0;
-    scale: 0.96;
-    translate: 0 10px;
+    scale: 0.93;
+    translate: 0 18px;
   }
   100% {
-    opacity: 1;
     scale: 1;
     translate: 0 0;
   }
 }
 
-@keyframes gfPopoverIn {
+@keyframes gfPopoverMoveIn {
   0% {
-    opacity: 0;
-    scale: 0.97;
-    translate: 0 -6px;
+    scale: 0.94;
+    translate: 0 -8px;
   }
   100% {
-    opacity: 1;
     scale: 1;
     translate: 0 0;
   }
@@ -1681,8 +2015,8 @@
 @keyframes gfFabIn {
   0% {
     opacity: 0;
-    scale: 0.92;
-    translate: 0 8px;
+    scale: 0.88;
+    translate: 0 12px;
   }
   100% {
     opacity: 1;
@@ -1694,22 +2028,26 @@
 @keyframes gfDrawerLateralIn {
   0% {
     opacity: 0;
-    translate: 28px 0;
+    translate: 44px 0;
+    filter: blur(4px);
   }
   100% {
     opacity: 1;
     translate: 0 0;
+    filter: blur(0);
   }
 }
 
 @keyframes gfDrawerSheetIn {
   0% {
     opacity: 0;
-    translate: 0 28px;
+    translate: 0 44px;
+    filter: blur(4px);
   }
   100% {
     opacity: 1;
     translate: 0 0;
+    filter: blur(0);
   }
 }
 
@@ -1726,22 +2064,29 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .gf-modal-backdrop {
-    animation: gfBackdropIn 0.18s ease-out backwards;
+    animation: gfBackdropIn 0.2s ease-out backwards;
   }
   .gf-modal-dialog {
-    animation: gfModalIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation:
+      gfModalMoveIn 0.38s cubic-bezier(0.22, 1, 0.36, 1) backwards,
+      gfBackdropIn 0.2s ease-out backwards;
+    animation-timing-function: linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1), ease-out;
   }
   .gf-popover-in {
-    animation: gfPopoverIn 0.18s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transform-origin: top center;
+    animation:
+      gfPopoverMoveIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) backwards,
+      gfBackdropIn 0.16s ease-out backwards;
+    animation-timing-function: linear(0, 0.38 14%, 1.07 38%, 0.98 62%, 1.01 82%, 1), ease-out;
   }
   .gf-fab-in {
-    animation: gfFabIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: gfFabIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .gf-drawer-lateral {
-    animation: gfDrawerLateralIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: gfDrawerLateralIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .gf-drawer-sheet {
-    animation: gfDrawerSheetIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: gfDrawerSheetIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 
@@ -1859,52 +2204,52 @@ html.vt-tab-switching [data-vt-shell='ai-fab'] {
 }
 
 @keyframes vtFadeIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(10px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes vtSlideOutLeft {
-  from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0; transform: translateX(-8px); }
+  from { opacity: 1; transform: translateX(0) scale(1); }
+  to { opacity: 0; transform: translateX(-22px) scale(0.988); }
 }
 
 @keyframes vtSlideInRight {
-  from { opacity: 0; transform: translateX(8px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { opacity: 0; transform: translateX(24px) scale(0.988); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
 }
 
 @keyframes vtSlideOutRight {
-  from { opacity: 1; transform: translateX(0); }
-  to { opacity: 0; transform: translateX(8px); }
+  from { opacity: 1; transform: translateX(0) scale(1); }
+  to { opacity: 0; transform: translateX(22px) scale(0.988); }
 }
 
 @keyframes vtSlideInLeft {
-  from { opacity: 0; transform: translateX(-8px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { opacity: 0; transform: translateX(-24px) scale(0.988); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
 }
 
 html[data-vt-dir='forward']::view-transition-old(financeai-page) {
-  animation: vtSlideOutLeft 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: vtSlideOutLeft 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 html[data-vt-dir='forward']::view-transition-new(financeai-page) {
-  animation: vtSlideInRight 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: vtSlideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 html[data-vt-dir='backward']::view-transition-old(financeai-page) {
-  animation: vtSlideOutRight 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: vtSlideOutRight 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 html[data-vt-dir='backward']::view-transition-new(financeai-page) {
-  animation: vtSlideInLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: vtSlideInLeft 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 html[data-vt-dir='fade']::view-transition-old(financeai-page) {
-  animation: vtFadeOut 0.16s ease-out both;
+  animation: vtFadeOut 0.2s ease-out both;
 }
 
 html[data-vt-dir='fade']::view-transition-new(financeai-page) {
-  animation: vtFadeIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: vtFadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* ── Lignes de tableau et listes style Google Finance ── */

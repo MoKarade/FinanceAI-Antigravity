@@ -64,7 +64,7 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
                 {lien ? (
                     <span className="text-[13px] text-ink-100">
                         <span className="underline underline-offset-2 decoration-white/40">{title}</span>{' '}
-                        <span aria-hidden="true" className={`inline-block transition-transform duration-200 ${isOpen ? 'rotate-90' : ''}`}>→</span>
+                        <span aria-hidden="true" className={`gf-chevron-spring ${isOpen ? 'rotate-90' : ''}`}>→</span>
                     </span>
                 ) : (<>
                 <div className="flex items-center gap-3 min-w-0">
@@ -79,7 +79,7 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
                     {badge}
                     <span
                         aria-hidden="true"
-                        className={`text-ink-300 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+                        className={`text-ink-300 gf-chevron-spring ${isOpen ? 'rotate-180' : ''}`}
                     >
                         ▾
                     </span>

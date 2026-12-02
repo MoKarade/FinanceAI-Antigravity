@@ -61,7 +61,8 @@ export const ToastContainer: React.FC = () => {
                 <div
                     key={toast.id}
                     role={toast.type === 'error' ? 'alert' : 'status'}
-                    className={`${toast.isExiting ? 'animate-toast-out' : 'animate-toast-in'} pointer-events-auto min-w-[260px] max-w-[calc(100vw-2rem)] sm:min-w-[300px] p-4 rounded-xl border shadow-2xl flex items-center gap-3 bg-surfaceHighlight/95 backdrop-blur-xs text-ink-50 ${
+                    data-toast-type={toast.type}
+                    className={`${toast.isExiting ? 'animate-toast-out' : 'animate-toast-in'} relative overflow-hidden pointer-events-auto min-w-[260px] max-w-[calc(100vw-2rem)] sm:min-w-[300px] p-4 rounded-xl border shadow-2xl flex items-center gap-3 bg-surfaceHighlight/95 backdrop-blur-xs text-ink-50 ${
                         toast.type === 'success' ? 'border-success-500/60' :
                             toast.type === 'error' ? 'border-danger-500/60' :
                                 'border-info-500/60'
@@ -80,6 +81,7 @@ export const ToastContainer: React.FC = () => {
                     >
                         <Icon name="close" size={16} />
                     </button>
+                    <span aria-hidden="true" className="gf-toast-timer" />
                 </div>
             ))}
         </div>

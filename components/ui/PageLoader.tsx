@@ -72,7 +72,8 @@ const LoaderVisualBody: React.FC<{ variant: LoaderVariant }> = ({ variant }) => 
                         </div>
                     ))}
                 </div>
-                <div className="rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5">
+                <div className="relative overflow-hidden rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5">
+                    <div className="gf-loader-scan" aria-hidden="true" />
                     <div className="flex items-center justify-between mb-3">
                         <div className="h-3 w-36 rounded-full skeleton-box" />
                         <div className="h-3 w-20 rounded-full skeleton-box" />
@@ -120,7 +121,8 @@ const LoaderVisualBody: React.FC<{ variant: LoaderVariant }> = ({ variant }) => 
                         </div>
                     ))}
                 </div>
-                <div className="rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5">
+                <div className="relative overflow-hidden rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5">
+                    <div className="gf-loader-scan" aria-hidden="true" />
                     <svg viewBox="0 0 600 200" className="w-full h-52 sm:h-60 overflow-visible" aria-hidden="true">
                         <defs>
                             <linearGradient id={gradAccentId} x1="0" y1="0" x2="0" y2="1">
@@ -210,7 +212,7 @@ const LoaderVisualBody: React.FC<{ variant: LoaderVariant }> = ({ variant }) => 
                                 <div className="h-3 w-16 rounded-full skeleton-box" />
                             </div>
                             <div className="h-2.5 w-full rounded-full bg-surface overflow-hidden">
-                                <div className={`gf-loader-bar h-full rounded-full bg-repere/70 ${widthCls}`} />
+                                <div className={`gf-loader-bar gf-loader-bar-d${i} h-full rounded-full bg-repere/70 ${widthCls}`} />
                             </div>
                         </div>
                     ))}
@@ -222,7 +224,8 @@ const LoaderVisualBody: React.FC<{ variant: LoaderVariant }> = ({ variant }) => 
     if (variant === 'investments') {
         return (
             <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_280px] gap-4">
-                <div className="rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5 flex flex-col justify-between">
+                <div className="relative overflow-hidden rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5 flex flex-col justify-between">
+                    <div className="gf-loader-scan" aria-hidden="true" />
                     <div className="flex items-center justify-between mb-3">
                         <div className="h-3.5 w-40 rounded-full skeleton-box" />
                         <div className="h-3.5 w-20 rounded-full skeleton-box" />
@@ -280,7 +283,8 @@ const LoaderVisualBody: React.FC<{ variant: LoaderVariant }> = ({ variant }) => 
     if (variant === 'debt') {
         return (
             <div className="space-y-4">
-                <div className="rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5">
+                <div className="relative overflow-hidden rounded-xl border border-bordure bg-fond/80 p-4 sm:p-5">
+                    <div className="gf-loader-scan" aria-hidden="true" />
                     <svg viewBox="0 0 600 150" className="w-full h-36 overflow-visible" aria-hidden="true">
                         <defs>
                             <linearGradient id={gradDebtId} x1="0" y1="0" x2="0" y2="1">
@@ -334,10 +338,10 @@ const LoaderVisualBody: React.FC<{ variant: LoaderVariant }> = ({ variant }) => 
                             vectorEffect="non-scaling-stroke"
                             className="gf-loader-stroke-primary gf-loader-curve"
                         />
-                        <circle cx="48" cy="36" r="6" className="gf-loader-fill-primary gf-loader-dot" />
-                        <circle cx="215" cy="36" r="6" className="gf-loader-fill-primary gf-loader-dot" />
-                        <circle cx="385" cy="36" r="6" className="gf-loader-fill-accent gf-loader-dot" />
-                        <circle cx="552" cy="36" r="6" className="gf-loader-fill-accent gf-loader-dot" />
+                        <circle cx="48" cy="36" r="6" className="gf-loader-fill-primary gf-loader-dot gf-loader-dot-d0" />
+                        <circle cx="215" cy="36" r="6" className="gf-loader-fill-primary gf-loader-dot gf-loader-dot-d1" />
+                        <circle cx="385" cy="36" r="6" className="gf-loader-fill-accent gf-loader-dot gf-loader-dot-d2" />
+                        <circle cx="552" cy="36" r="6" className="gf-loader-fill-accent gf-loader-dot gf-loader-dot-d3" />
                     </svg>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

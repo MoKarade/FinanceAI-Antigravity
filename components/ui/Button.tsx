@@ -49,7 +49,7 @@ export const Button: React.FC<ButtonProps> = ({
             {...rest}
             disabled={isDisabled}
             className={[
-                'inline-flex items-center justify-center gap-2 rounded-lg font-bold transition-all',
+                'inline-flex items-center justify-center gap-2 rounded-lg font-bold gf-btn-spring transition-[background-color,border-color,color,filter,transform]',
                 'focus-ring active:scale-95',
                 'disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100',
                 VARIANT_CLASSES[variant],
