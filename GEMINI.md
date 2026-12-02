@@ -2,7 +2,7 @@
 
 Application personnelle de planification financière québécoise et canadienne : fiscalité ARC + Revenu Québec, Monte Carlo retraite, assistant **Google Gemini**, synchronisation **Cloud Firestore**, authentification **Firebase Auth / Google Sign-In**, interface **Google Finance**.
 100 % navigateur : React 19 + Vite 8 + TS 5.9 (`strict: true`) + Tailwind 4 (Design System Google Finance / Material 3), Zustand 5 (persist), Zod, Recharts, Vitest 5.
-Écosystème Google : `@google/genai` (`services/gemini.ts`, `gemini-3.8-flash` / `gemini-4-argon` / `gemini-3.5-flash-lite`), Firebase Web SDK v12 (`Auth`, `Firestore`). Tout en français.
+Écosystème Google : `@google/genai` (`services/gemini.ts`, `gemini-4-neon` / `gemini-4-hydrogen` / `gemini-4-carbon`), Firebase Web SDK v12 (`Auth`, `Firestore`). Tout en français.
 Structure plate (pas de `src/`) : `components/ hooks/ services/ store/ utils/ server/ cloudrun/ tests/ docs/`. Moteur : `services/projection/`.
 
 ## Index documentaire

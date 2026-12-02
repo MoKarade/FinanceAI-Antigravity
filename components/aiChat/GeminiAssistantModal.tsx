@@ -21,7 +21,7 @@ import {
     genererAvisHonneteDossier,
     type ContextePatrimonialGemini,
 } from '../../services/geminiAssistant';
-import { MODEL_IDS, modelLabelFromId, resolveChatModelKey } from '../../services/aiChat/models';
+import { AI_CHAT_MODELS, MODEL_IDS, modelLabelFromId, resolveChatModelKey } from '../../services/aiChat/models';
 import { testerCleApiGemini } from '../../services/geminiClientAdapter';
 import { executerTour, executerTourLocal } from '../../services/assistant/agentLoop';
 import { creerClientGemini } from '../../services/assistant/clientGemini';
@@ -97,7 +97,7 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
     const [edition, setEdition] = useState<{ id: string; titre: string } | null>(null);
     const [suppressionId, setSuppressionId] = useState<string | null>(null);
 
-    const modeleCle = resolveChatModelKey(aiChatModel) === 'opus' ? 'opus' : 'sonnet';
+    const modeleCle = resolveChatModelKey(aiChatModel);
     const cleConfiguree = apiKeyGemini.length > 0;
     const ctxDossier = useMemo(
         () => extraireContextePatrimonial(useFinanceStore.getState()),
@@ -123,7 +123,7 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
             const verif = await testerCleApiGemini(propre);
             if (verif.ok) {
                 setPanneauCleOuvert(false);
-                setCleSauvegardeeMsg(`Clé API Gemini vérifiée et active (${modelLabelFromId(verif.model ?? 'gemini-3.8-flash')}).`);
+                setCleSauvegardeeMsg(`Clé API Gemini vérifiée et active (${modelLabelFromId(verif.model ?? MODEL_IDS.sonnet)}).`);
             } else if (verif.cause === 'cle-refusee') {
                 setPanneauCleOuvert(true);
                 setCleSauvegardeeMsg(null);
@@ -134,7 +134,7 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
             }
         } catch {
             setPanneauCleOuvert(false);
-            setCleSauvegardeeMsg('Clé API Gemini enregistrée (Gemini 3.8 Flash / 4 Argon prêt).');
+            setCleSauvegardeeMsg('Clé API Gemini enregistrée (Gemini 4 Neon / 4 Hydrogen / 4 Carbon prêt).');
         } finally {
             setTestCleEnCours(false);
         }
@@ -149,7 +149,7 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
         try {
             const verif = await testerCleApiGemini(cle);
             if (verif.ok) {
-                setCleSauvegardeeMsg(`Clé API Gemini active (${modelLabelFromId(verif.model ?? 'gemini-3.8-flash')}).`);
+                setCleSauvegardeeMsg(`Clé API Gemini active (${modelLabelFromId(verif.model ?? MODEL_IDS.sonnet)}).`);
             } else {
                 setAlerte(`Test Google Gemini échoué : ${verif.message ?? verif.cause ?? 'requête refusée'}`);
             }
@@ -450,15 +450,16 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
                                 <span>{cleConfiguree ? 'Clé API active' : 'Entrer ma clé API'}</span>
                             </button>
                             <div role="group" aria-label="Modèle Gemini" className="inline-flex items-center gap-1">
-                                {(['sonnet', 'opus'] as const).map((cle) => (
+                                {AI_CHAT_MODELS.map((m) => (
                                     <button
-                                        key={cle}
+                                        key={m.key}
                                         type="button"
-                                        aria-pressed={modeleCle === cle}
-                                        onClick={() => setAppState({ aiChatModel: cle })}
-                                        className={`touch-target px-3 rounded-full text-[11px] font-semibold border focus-ring ${modeleCle === cle ? 'bg-repere-fond text-repere border-bordure-lien' : 'bg-surface-douce text-ink-200 border-bordure'}`}
+                                        title={m.description}
+                                        aria-pressed={modeleCle === m.key}
+                                        onClick={() => setAppState({ aiChatModel: m.key })}
+                                        className={`touch-target px-3 rounded-full text-[11px] font-semibold border focus-ring ${modeleCle === m.key ? 'bg-repere-fond text-repere border-bordure-lien' : 'bg-surface-douce text-ink-200 border-bordure'}`}
                                     >
-                                        {cle === 'sonnet' ? '3.8 Flash' : '4 Argon'}
+                                        {m.label}
                                     </button>
                                 ))}
                             </div>
@@ -474,7 +475,7 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
                                 <span>
                                     {cleConfiguree
                                         ? 'Remplacer ta clé Google AI Studio (chiffrée AES-256-GCM sur cet appareil) :'
-                                        : 'Colle ta clé Google AI Studio (AIza…) ici pour activer Gemini 3.8 Flash / 4 Argon en direct :'}
+                                        : 'Colle ta clé Google AI Studio (AIza…) ici pour activer Gemini 4 (Neon / Hydrogen / Carbon) en direct :'}
                                 </span>
                                 <div className="flex items-center gap-1.5">
                                     <a

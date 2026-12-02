@@ -24,7 +24,8 @@ describe('geminiCore — socle unifié Google Gemini', () => {
         expect(withOpus[0]).toBe(MODEL_IDS.opus);
         expect(new Set(withOpus).size).toBe(withOpus.length);
         expect(withOpus).toContain(MODEL_IDS.sonnet);
-        expect(withOpus).toContain('gemini-2.5-flash');
+        expect(withOpus).toContain(MODEL_IDS.haiku);
+        expect(withOpus).toContain('gemini-3.8-flash');
 
         const withSonnet = buildGeminiModelCandidates(MODEL_IDS.sonnet);
         expect(withSonnet[0]).toBe(MODEL_IDS.sonnet);

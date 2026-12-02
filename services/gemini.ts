@@ -3,9 +3,9 @@
 // d'abonnements, conseils immobiliers/fiscaux/rééquilibrage et extraction multimodale (Vision PDF/image).
 //
 // Décisions par usage :
-//   - chat / chatStream      → gemini-3.8-flash       (équilibre qualité/coût)
-//   - categorizeBatch        → gemini-3.5-flash-lite  (vitesse, gros volumes)
-//   - detectSubscriptions    → gemini-3.5-flash-lite
+//   - chat / chatStream      → gemini-4-neon       (modèle frontier rapide par défaut)
+//   - categorizeBatch        → gemini-4-hydrogen   (vitesse, gros volumes & palier gratuit)
+//   - detectSubscriptions    → gemini-4-hydrogen
 
 import { formatCAD } from '../utils/format';
 import { z } from 'zod';
@@ -31,9 +31,9 @@ import {
 
 // [B3-CHAT-MODEL] Les ids vivent dans services/aiChat/models.ts (source unique, module léger que
 // l'UI peut importer) — plus jamais deux littéraux d'id qui divergent.
-export const MODEL_SONNET = MODEL_IDS.sonnet; // 'gemini-2.5-flash'
-// [BUDGET-AI-WRONG-MODEL] Exporté pour les surfaces rapides/économiques (`gemini-2.5-flash-lite`).
-export const MODEL_HAIKU = MODEL_IDS.haiku;   // 'gemini-2.5-flash-lite'
+export const MODEL_SONNET = MODEL_IDS.sonnet; // 'gemini-4-neon'
+// [BUDGET-AI-WRONG-MODEL] Exporté pour les surfaces rapides/économiques (`gemini-4-hydrogen`).
+export const MODEL_HAIKU = MODEL_IDS.haiku;   // 'gemini-4-hydrogen'
 
 /** [TX-STALE-MODEL-LABEL] Modèle employé par `categorizeBatch`, exporté pour que l'UI NOMME ce
  *  qu'elle fait tourner au lieu de le recopier. Le site d'appel ci-dessous lit cette constante :
@@ -198,6 +198,7 @@ function makeTimeoutSignal(externalSignal: AbortSignal | undefined, timeoutMs: n
 function reglagesPourChat(modelId: string): ReturnType<typeof reglagesLecture> {
     return (
         modelId === MODEL_HAIKU
+        || modelId.startsWith('gemini-4-hydrogen')
         || modelId.startsWith('gemini-3.5-flash-lite')
         || modelId.startsWith('gemini-2.5-flash-lite')
         || modelId.startsWith('claude-haiku')

@@ -37,7 +37,7 @@ describe('gemini.ts — transport Google Gemini', () => {
         expect(fetchSpy).toHaveBeenCalled();
         const call = fetchSpy.mock.calls[0] as unknown[];
         const url = targetOf(call);
-        expect(url).toContain('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent');
+        expect(url).toContain('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent');
         expect(url).not.toContain('key=');
         expect(url).not.toContain('AIzaSy-test-perso');
         const h = headersOf(call);
@@ -51,14 +51,30 @@ describe('gemini.ts — transport Google Gemini', () => {
 
     it('chat() bascule sur le modèle de repli si le modèle principal répond 404', async () => {
         fetchSpy = vi.fn()
-            .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'models/gemini-3.8-flash is not found' } }), { status: 404 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'models/gemini-4-neon is not found' } }), { status: 404 }))
             .mockResolvedValueOnce(geminiMessage());
         vi.stubGlobal('fetch', fetchSpy);
 
         const out = await chat([{ role: 'user', content: 'salut' }], 'AIzaSy-test-perso');
         expect(out).toBe('ok');
         expect(fetchSpy).toHaveBeenCalledTimes(2);
-        expect(targetOf(fetchSpy.mock.calls[1] as unknown[])).toContain('gemini-3.5-flash-lite:generateContent');
+        expect(targetOf(fetchSpy.mock.calls[1] as unknown[])).toContain('gemini-4-hydrogen:generateContent');
+    });
+
+    it('chat() et testerCleApiGemini() basculent automatiquement sur gemini-4-hydrogen si gemini-4-neon répond 429 palier gratuit (limit: 0)', async () => {
+        fetchSpy = vi.fn()
+            .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Quota exceeded for metric free_tier, limit: 0 on model gemini-4-neon' } }), { status: 429 }))
+            .mockResolvedValueOnce(geminiMessage())
+            .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'Quota exceeded for metric free_tier, limit: 0 on model gemini-4-neon' } }), { status: 429 }))
+            .mockResolvedValueOnce(geminiMessage());
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const out = await chat([{ role: 'user', content: 'salut' }], 'AIzaSy-test-gratuit');
+        expect(out).toBe('ok');
+        expect(targetOf(fetchSpy.mock.calls[1] as unknown[])).toContain('gemini-4-hydrogen:generateContent');
+
+        const verif = await testerCleApiGemini('AIzaSy-test-gratuit');
+        expect(verif).toEqual({ ok: true, model: 'gemini-4-hydrogen' });
     });
 
     it('chat() échoue immédiatement sur 403 / API_KEY_INVALID sans boucle de repli inutile', async () => {
@@ -73,7 +89,7 @@ describe('gemini.ts — transport Google Gemini', () => {
 
     it('testerCleApiGemini() valide une clé active via x-goog-api-key sans fuiter dans l\'URL', async () => {
         const res = await testerCleApiGemini(' "AIzaSy-valid-key" ');
-        expect(res).toEqual({ ok: true, model: 'gemini-3.8-flash' });
+        expect(res).toEqual({ ok: true, model: 'gemini-4-neon' });
         const call = fetchSpy.mock.calls[0] as unknown[];
         expect(targetOf(call)).not.toContain('key=');
         expect(headersOf(call).get('x-goog-api-key')).toBe('AIzaSy-valid-key');

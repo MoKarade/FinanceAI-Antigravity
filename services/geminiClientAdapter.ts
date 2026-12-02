@@ -95,20 +95,20 @@ export interface GeminiCompatibleClient {
     };
 }
 
-const GEMINI_DEFAULT_MODEL = MODEL_IDS.sonnet; // 'gemini-3.8-flash'
+const GEMINI_DEFAULT_MODEL = MODEL_IDS.sonnet; // 'gemini-4-neon'
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const DEFAULT_MAX_RETRIES = 2;
 
 /** Résout un identifiant de modèle (ou alias historique) vers le dernier modèle officiel Google Gemini. */
 function resoudreModeleGemini(model: string | undefined): string {
     if (!model) return GEMINI_DEFAULT_MODEL;
-    if (model === 'gemini-3.5-flash-lite' || model === 'gemini-2.5-flash-lite' || model === 'claude-haiku-5-5' || model === 'haiku') {
+    if (model === 'gemini-4-hydrogen' || model === 'hydrogen' || model === 'gemini-3.5-flash-lite' || model === 'gemini-2.5-flash-lite' || model === 'claude-haiku-5-5' || model === 'haiku') {
         return MODEL_IDS.haiku;
     }
-    if (model === 'gemini-3.8-flash' || model === 'gemini-2.5-flash' || model === 'claude-sonnet-5-5' || model === 'sonnet') {
+    if (model === 'gemini-4-neon' || model === 'neon' || model === 'gemini-3.8-flash' || model === 'gemini-2.5-flash' || model === 'claude-sonnet-5-5' || model === 'sonnet') {
         return MODEL_IDS.sonnet;
     }
-    if (model === 'gemini-4-argon' || model === 'gemini-2.5-pro' || model === 'claude-opus-5-5' || model === 'opus') {
+    if (model === 'gemini-4-carbon' || model === 'carbon' || model === 'gemini-4-argon' || model === 'gemini-2.5-pro' || model === 'claude-opus-5-5' || model === 'opus') {
         return MODEL_IDS.opus;
     }
     if (model.startsWith('gemini-')) return model;
@@ -342,7 +342,10 @@ interface ResultatAppelGemini {
 
 function estErreurModeleIndisponible(status: number, detail: string): boolean {
     if (status === 404) return true;
-    return status === 400 && /models\/|not found|is not supported for generateContent|model.*not.*supported/i.test(detail);
+    if (status === 400 && /models\/|not found|is not supported for generateContent|model.*not.*supported/i.test(detail)) {
+        return true;
+    }
+    return status === 429 && /limit:\s*0|free\s*tier|not\s+available\s+on\s+the\s+free/i.test(detail);
 }
 
 async function lireDetailErreurGemini(res: Response): Promise<string> {
@@ -409,12 +412,12 @@ export async function testerCleApiGemini(
             if (isGeminiAuthHttpError(res.status, detail)) {
                 return { ok: false, status: res.status, message: detail, cause: 'cle-refusee' };
             }
-            if (res.status === 429) {
-                return { ok: false, status: 429, message: detail, cause: 'quota' };
-            }
             if (estErreurModeleIndisponible(res.status, detail)) {
                 lastModelError = { status: res.status, message: detail };
                 continue;
+            }
+            if (res.status === 429) {
+                return { ok: false, status: 429, message: detail, cause: 'quota' };
             }
             return { ok: false, status: res.status, message: detail, cause: 'autre' };
         }

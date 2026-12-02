@@ -5,7 +5,7 @@
 import React, { useState } from 'react';
 import { Card } from '../../ui/Card';
 import { CollapsibleSection } from '../../ui/CollapsibleSection';
-import { modelLabelFromId } from '../../../services/aiChat/models';
+import { MODEL_IDS, modelLabelFromId } from '../../../services/aiChat/models';
 import { testerCleApiGemini, type TestCleGeminiResult } from '../../../services/geminiClientAdapter';
 import type { AppState } from '../../../types';
 
@@ -38,7 +38,7 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({ apiKey
     <Card title="Clé API Google Gemini">
       <div className="space-y-4">
         <div data-focus-section="apiKeys-gemini">
-          <label htmlFor="apikey-gemini" className="block text-body text-ink-300 mb-1">Clé API Google Gemini (IA — Gemini 3.8 Flash & 4 Argon)</label>
+          <label htmlFor="apikey-gemini" className="block text-body text-ink-300 mb-1">Clé API Google Gemini (IA — Gemini 4 Neon, Hydrogen & Carbon)</label>
           <div className="flex flex-wrap items-center gap-2">
             <input
               id="apikey-gemini"
@@ -76,20 +76,20 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({ apiKey
               className={`text-meta mt-1.5 font-medium ${resultatTest.ok ? 'text-succes-texte' : 'text-erreur-texte'}`}
             >
               {resultatTest.ok
-                ? `Clé active — connectée à ${modelLabelFromId(resultatTest.model ?? 'gemini-3.8-flash')}.`
+                ? `Clé active — connectée à ${modelLabelFromId(resultatTest.model ?? MODEL_IDS.sonnet)}.`
                 : `Échec du test (${resultatTest.cause ?? 'erreur'}) : ${resultatTest.message ?? 'requête refusée par Google.'}`}
             </div>
           )}
           {cleIa && (
             <div id="apikey-gemini-format" className="text-meta mt-1" role="status" aria-live="polite">
               {formatValide
-                ? <span className="text-green-400">Format valide (Gemini 3.8 Flash & Gemini 4 Argon prêts)</span>
+                ? <span className="text-green-400">Format valide (Gemini 4 Neon, Hydrogen & Carbon prêts)</span>
                 : <span className="text-yellow-400">Format inattendu (devrait commencer par <code className="bg-white/10 px-1 rounded-sm">AIza</code>)</span>
               }
             </div>
           )}
           <p className="text-meta text-ink-400 mt-1">
-            Pour Google Gemini 3.8 Flash, Gemini 4 Argon et Gemini 3.5 Flash-Lite — conseiller patrimonial connecté, catégorisation, fiscalité et vision PDF/image. Obtiens ta clé sur{' '}
+            Pour Google Gemini 4 Neon, Gemini 4 Hydrogen et Gemini 4 Carbon — conseiller patrimonial connecté, catégorisation, fiscalité et vision PDF/image. Obtiens ta clé sur{' '}
             <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-repere underline">aistudio.google.com/apikey</a>
           </p>
         </div>

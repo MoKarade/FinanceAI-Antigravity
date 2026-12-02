@@ -21,21 +21,24 @@ export interface ReglagesAppel {
  */
 export function reglagesLecture(modelId: string): ReglagesAppel {
     if (
-        modelId.startsWith('gemini-3.5-flash-lite')
+        modelId.startsWith('gemini-4-hydrogen')
+        || modelId.startsWith('gemini-3.5-flash-lite')
         || modelId.startsWith('gemini-2.5-flash-lite')
         || modelId.startsWith('claude-haiku-5-5')
     ) {
         return { thinking: { type: 'disabled' }, output_config: { effort: 'low' } };
     }
     if (
-        modelId.startsWith('gemini-3.8-flash')
+        modelId.startsWith('gemini-4-neon')
+        || modelId.startsWith('gemini-3.8-flash')
         || modelId.startsWith('gemini-2.5-flash')
         || modelId.startsWith('claude-sonnet-5-5')
     ) {
         return { thinking: { type: 'between_tools' }, output_config: { effort: 'medium' } };
     }
     if (
-        modelId.startsWith('gemini-4-argon')
+        modelId.startsWith('gemini-4-carbon')
+        || modelId.startsWith('gemini-4-argon')
         || modelId.startsWith('gemini-2.5-pro')
         || modelId.startsWith('claude-opus-5-5')
     ) {
@@ -47,7 +50,7 @@ export function reglagesLecture(modelId: string): ReglagesAppel {
 /** Conversation (une seule réponse, sans outils) : pensée adaptative conservée, effort moyen. */
 export function reglagesConversation(modelId: string): ReglagesAppel {
     if (
-        /^gemini-(3\.5-flash-lite|3\.8-flash|4-argon|2\.5-(flash-lite|flash|pro))/.test(modelId)
+        /^gemini-(4-(hydrogen|neon|carbon|argon)|3\.5-flash-lite|3\.8-flash|2\.5-(flash-lite|flash|pro))/.test(modelId)
         || /^claude-(haiku|sonnet|opus)-5-5/.test(modelId)
     ) {
         return { output_config: { effort: 'medium' } };

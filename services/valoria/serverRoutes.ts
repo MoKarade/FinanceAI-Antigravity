@@ -1054,11 +1054,11 @@ async function callGeminiWithFallback(params: {
     const status = (err as { status?: number; statusCode?: number } | null)?.status
       ?? (err as { statusCode?: number } | null)?.statusCode;
     if (status === 401 || status === 403) return null;
-    if (primaryModel === 'gemini-2.5-flash') return null;
+    if (primaryModel === MODEL_IDS.haiku) return null;
     const { thinkingConfig: _tc, ...restConfig } = params.config;
     try {
       return await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
+        model: MODEL_IDS.haiku,
         contents: params.contents,
         config: restConfig as Parameters<GoogleGenAI['models']['generateContent']>[0]['config'],
       });

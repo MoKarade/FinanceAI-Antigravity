@@ -7,8 +7,8 @@ import { MODEL_IDS } from './models';
 export const GEMINI_FALLBACK_CASCADE: readonly string[] = [
     MODEL_IDS.sonnet,
     MODEL_IDS.haiku,
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
 ] as const;
 
 /** Nettoie les guillemets et espaces parasites autour d'une clé API Google Gemini. */

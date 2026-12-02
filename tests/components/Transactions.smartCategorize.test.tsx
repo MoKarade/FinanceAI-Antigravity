@@ -7,7 +7,7 @@ import type { BudgetCategory, CategorizationRule, Transaction } from '../../type
 
 vi.mock('../../services/gemini', () => ({
     categorizeBatch: vi.fn(),
-    CATEGORIZE_MODEL_ID: 'gemini-3.5-flash-lite',
+    CATEGORIZE_MODEL_ID: 'gemini-4-hydrogen',
 }));
 vi.mock('../../components/ui/Toast', () => ({ showToast: vi.fn() }));
 

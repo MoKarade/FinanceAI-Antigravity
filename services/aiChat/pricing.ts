@@ -59,6 +59,10 @@ export interface TarifModele {
 /** USD par MILLION de tokens, par id de modèle COMPLET (ai.google.dev/gemini-api/docs/pricing).
  *  ⚠️ Doit couvrir TOUS les ids de MODEL_IDS (services/aiChat/models) — parité verrouillée par test. */
 export const PRICING_USD_PER_MTOK: Record<string, TarifModele> = {
+    'gemini-4-hydrogen': { input: 1.5, output: 7.5, releveLe: '2026-12-02', aliasFlottant: true, lectureCache: 0.05 },
+    'gemini-4-neon': { input: 3.0, output: 15.0, releveLe: '2026-12-02', aliasFlottant: true, lectureCache: 0.05 },
+    'gemini-4-carbon': { input: 4.0, output: 20.0, releveLe: '2026-12-02', aliasFlottant: true, lectureCache: 0.05 },
+    // Modèles précédents conservés pour les historiques et la cascade de repli :
     'gemini-3.5-flash-lite': { input: 0.3, output: 2.5, releveLe: '2026-11-03', aliasFlottant: true },
     'gemini-3.8-flash': { input: 0.75, output: 3.75, releveLe: '2026-11-03', aliasFlottant: true, lectureCache: 0.1 },
     'gemini-4-argon': { input: 2.0, output: 10.0, releveLe: '2026-11-03', aliasFlottant: true, lectureCache: 0.05 },
@@ -79,6 +83,21 @@ export const PRICING_USD_PER_MTOK: Record<string, TarifModele> = {
  * alias (sinon l'inventaire affirme au présent un défaut déjà réglé, et se lit comme un fait).
  */
 export const ALIAS_A_EPINGLER: ReadonlyArray<{ id: string; raison: string }> = [
+    {
+        id: 'gemini-4-hydrogen',
+        raison: "identifiant canonique stable sans suffixe AAAAMMJJ publié par Google Gemini ; "
+            + "traité comme alias flottant pour que toute révision tarifaire soit re-vérifiée.",
+    },
+    {
+        id: 'gemini-4-neon',
+        raison: "identifiant canonique stable sans suffixe AAAAMMJJ publié par Google Gemini ; "
+            + "traité comme alias flottant pour que toute révision tarifaire soit re-vérifiée.",
+    },
+    {
+        id: 'gemini-4-carbon',
+        raison: "identifiant canonique stable sans suffixe AAAAMMJJ publié par Google Gemini ; "
+            + "traité comme alias flottant pour que toute révision tarifaire soit re-vérifiée.",
+    },
     {
         id: 'gemini-3.5-flash-lite',
         raison: "identifiant canonique stable sans suffixe AAAAMMJJ publié par Google Gemini ; "

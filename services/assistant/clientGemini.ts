@@ -34,6 +34,8 @@ const NOMS_OUTILS_ESSENTIELS = new Set<string>([
     'lister_dettes',
     'consulter_diagnostic_valoria',
     'analyser_opportunite_placement',
+    'consulter_bilan_complet',
+    'evaluer_achat_immobilier',
     'ajouter_transaction',
     'ajouter_dette',
     'modifier_poste_budget',
