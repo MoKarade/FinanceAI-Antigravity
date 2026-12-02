@@ -69,7 +69,7 @@ const boutonPar = (motif: RegExp): HTMLElement => {
 };
 
 describe('[HOOKS-EXHAUSTIVE-DEPS-WARN] le toast des abonnements suit le mode discret COURANT', () => {
-    it('mode discret activé APRÈS le montage : « Épingler » ne dit pas le marchand', () => {
+    it('mode discret activé APRÈS le montage : « Renommer » ne dit pas le marchand', () => {
         render(<Planning transactions={TX} />);
         // Anti-vacuité : l'abonnement est bien détecté et lisible AVANT le masquage — sans ça, le
         // reste du test pourrait passer sur un écran vide.
@@ -79,13 +79,14 @@ describe('[HOOKS-EXHAUSTIVE-DEPS-WARN] le toast des abonnements suit le mode dis
         // L'écran suit (il n'a jamais eu le défaut) — c'est le contraste qui rendait le bug invisible.
         expect(screen.queryByText('Netflix')).not.toBeInTheDocument();
 
-        fireEvent.click(boutonPar(/Épingler/i));
+        fireEvent.click(boutonPar(/Renommer/i));
+        fireEvent.click(screen.getByRole('button', { name: 'Valider' }));
         const texte = String(vi.mocked(showToast).mock.calls[0]?.[0] ?? '');
-        expect(texte, 'le toast d’épinglage a gardé le mode discret d’AVANT').not.toContain('Netflix');
+        expect(texte, 'le toast de renommage a gardé le mode discret d’AVANT').not.toContain('Netflix');
         expect(texte).toContain(MASKED_PAYEE_LABEL);
     });
 
-    it('mode discret activé APRÈS le montage : « Pas un abo » ne dit pas le marchand', () => {
+    it('mode discret activé APRÈS le montage : « Supprimer » ne dit pas le marchand', () => {
         render(<Planning transactions={TX} />);
         expect(screen.getAllByText('Netflix').length).toBeGreaterThanOrEqual(1);
 
@@ -100,7 +101,7 @@ describe('[HOOKS-EXHAUSTIVE-DEPS-WARN] le toast des abonnements suit le mode dis
     // tout inconditionnellement rendrait les deux tests ci-dessus verts.
     it('sans mode discret, le toast nomme bien le marchand', () => {
         render(<Planning transactions={TX} />);
-        fireEvent.click(boutonPar(/Épingler/i));
+        fireEvent.click(boutonPar(/n'est pas un abonnement/i));
         expect(String(vi.mocked(showToast).mock.calls[0]?.[0] ?? '')).toContain('Netflix');
     });
 });

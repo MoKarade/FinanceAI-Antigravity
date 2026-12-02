@@ -30,20 +30,20 @@ const recentTx = (id: number, daysAgo: number, payee: string, amount: number, ca
     } as unknown as Transaction;
 };
 
-describe('Planning — Charges fixes et abonnements épurés', () => {
-    it('se rend épuré sans transactions (Chercher mes charges, + Ajouter, Échéancier du mois, zéro Scan IA ni bandeau superflu)', () => {
+describe('Planning — Charges fixes et abonnements simplifiés', () => {
+    it('se rend épuré avec 2 boutons seulement (+ Ajouter, Actualiser) et zéro bouton superflu', () => {
         const { container } = render(<Planning transactions={[]} />);
         expect(container.firstChild).toBeTruthy();
         expect(screen.getByRole('heading', { name: 'Charges fixes et abonnements', level: 2 })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Chercher mes charges' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: '+ Ajouter' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Actualiser' })).toBeInTheDocument();
         expect(screen.getByText('Échéancier du mois')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Chercher mes charges' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Choisir dans mes dépenses' })).toBeNull();
         expect(screen.queryByRole('button', { name: /Scan IA/i })).toBeNull();
-        expect(screen.queryByRole('button', { name: 'Calendrier' })).toBeNull();
-        expect(screen.queryByText(/Hausses et pistes/i)).toBeNull();
     });
 
-    it('« Chercher mes charges » détecte les vraies charges actives et supprime celles qui n’ont plus lieu', () => {
+    it('« Actualiser » détecte les vraies charges actives et supprime celles qui n’ont plus lieu', () => {
         const oldGym: RecurringItem = {
             payee: 'ANCIEN GYM',
             averageAmount: 55,
@@ -67,11 +67,14 @@ describe('Planning — Charges fixes et abonnements épurés', () => {
 
         render(<Planning transactions={transactions} />);
 
+        // Zéro bouton Épingler sur les lignes
+        expect(screen.queryByRole('button', { name: /Épingler/i })).toBeNull();
+
         // Le bandeau proactif signale ANCIEN GYM comme n'ayant plus lieu
         expect(screen.getByRole('button', { name: /Supprimer les inactives \(1\)/i })).toBeInTheDocument();
 
-        // Cliquer sur Chercher mes charges supprime ANCIEN GYM et enregistre Netflix + Loyer
-        fireEvent.click(screen.getByRole('button', { name: 'Chercher mes charges' }));
+        // Cliquer sur Actualiser supprime ANCIEN GYM et enregistre Netflix + Loyer
+        fireEvent.click(screen.getByRole('button', { name: 'Actualiser' }));
 
         const saved = useFinanceStore.getState().subscriptions ?? [];
         expect(saved.some((s) => s.payee === 'ANCIEN GYM')).toBe(false);
@@ -80,47 +83,47 @@ describe('Planning — Charges fixes et abonnements épurés', () => {
         expect(screen.queryByRole('button', { name: /Supprimer les inactives/i })).toBeNull();
     });
 
-    it('permet de supprimer les inactives en 1 clic, de Tout effacer via confirmation, et d’ajouter/éditer manuellement', () => {
-        const oldSub: RecurringItem = {
-            payee: 'VIEIL ABO',
-            averageAmount: 20,
-            dayOfMonth: 8,
-            category: 'Abonnements',
-            lastDate: '2025-02-08',
-            yearlyCost: 240,
-            kind: 'abonnement',
-            cadence: 'monthly',
-        };
-        act(() => {
-            useFinanceStore.getState().setAppState({ subscriptions: [oldSub], dismissedSubscriptions: [] });
-        });
-
+    it('panneau unifié + Ajouter : permet de choisir un virement Desjardins, saisir à la main, renommer inline, supprimer et tout effacer', () => {
         const transactions: Transaction[] = [
-            recentTx(1, 35, 'SPOTIFY CA', -12, 'Abonnements'),
-            recentTx(2, 5, 'SPOTIFY CA', -12, 'Abonnements'),
+            { ...recentTx(1, 5, 'Virement Desjardins', -165, 'Autre'), isTransfer: true },
+            recentTx(2, 6, 'CRUNCH FITNESS', -29.99, 'Loisirs'),
         ];
 
         render(<Planning transactions={transactions} />);
 
-        fireEvent.click(screen.getByRole('button', { name: /Supprimer les inactives \(1\)/i }));
-        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'VIEIL ABO')).toBe(false);
-
-        // Ajout manuel
+        // Ouvrir le panneau unifié (+ Ajouter → « Depuis mes dépenses » par défaut)
         fireEvent.click(screen.getByRole('button', { name: '+ Ajouter' }));
+        expect(screen.getByRole('tab', { name: 'Depuis mes dépenses' })).toHaveAttribute('aria-selected', 'true');
+
+        // Cocher « Virement Desjardins » (qui était un virement bancaire) et le renommer « Assurance Desjardins »
+        fireEvent.click(screen.getByRole('checkbox', { name: /Sélectionner Virement Desjardins/i }));
+        fireEvent.change(screen.getByLabelText(/Renommer la sélection Virement Desjardins/i), { target: { value: 'Assurance Desjardins' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Charge fixe' }));
+        fireEvent.click(screen.getByRole('button', { name: /Ajouter la sélection \(1\)/i }));
+
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Assurance Desjardins')).toBe(true);
+        // Un virement récent sélectionné manuellement ne doit JAMAIS être signalé « n'a plus lieu »
+        expect(screen.queryByRole('button', { name: /Supprimer les inactives/i })).toBeNull();
+
+        // Basculer sur « Saisir à la main » pour ajouter Loyer Appart
+        fireEvent.click(screen.getByRole('button', { name: '+ Ajouter' }));
+        fireEvent.click(screen.getByRole('tab', { name: 'Saisir à la main' }));
         fireEvent.change(screen.getByLabelText('Nom de la nouvelle charge'), { target: { value: 'Loyer Appart' } });
         fireEvent.change(screen.getByLabelText('Montant de la nouvelle charge'), { target: { value: '1600' } });
         fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la charge' }));
 
         expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Loyer Appart')).toBe(true);
 
-        // Déplier SPOTIFY CA et renommer sans doublon
-        const spotifyBtn = screen.getAllByRole('button').find((b) => (b.textContent ?? '').includes('SPOTIFY CA') && b.hasAttribute('aria-expanded'))!;
-        fireEvent.click(spotifyBtn);
-        expect(screen.getByText('Derniers paiements réels')).toBeInTheDocument();
+        // Renommage rapide direct sur la ligne
+        fireEvent.click(screen.getByRole('button', { name: /Renommer Assurance Desjardins/i }));
+        fireEvent.change(screen.getByLabelText(/Nouveau nom pour Assurance Desjardins/i), { target: { value: 'Assurance Auto Desjardins' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Valider' }));
 
-        fireEvent.change(screen.getByLabelText('Nom de la charge'), { target: { value: 'Spotify Duo' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
-        expect(screen.getAllByText('Spotify Duo').length).toBeGreaterThanOrEqual(1);
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Assurance Auto Desjardins')).toBe(true);
+
+        // Suppression directe d'une ligne
+        fireEvent.click(screen.getByRole('button', { name: /Assurance Auto Desjardins n'est pas un abonnement/i }));
+        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Assurance Auto Desjardins')).toBe(false);
 
         // Tout effacer via confirmation
         fireEvent.click(screen.getByRole('button', { name: 'Tout effacer' }));
@@ -128,75 +131,5 @@ describe('Planning — Charges fixes et abonnements épurés', () => {
         fireEvent.click(confirmBtns[confirmBtns.length - 1]);
         expect(useFinanceStore.getState().subscriptions).toEqual([]);
         expect(useFinanceStore.getState().dismissedSubscriptions).toEqual([]);
-    });
-
-    it('ouvre le panneau « Chercher et récupérer mes charges », trouve une dépense par montant et restaure une charge écartée', () => {
-        act(() => {
-            useFinanceStore.getState().setAppState({
-                subscriptions: [],
-                dismissedSubscriptions: ['spotify'],
-            });
-        });
-
-        const transactions: Transaction[] = [
-            recentTx(1, 3, 'BELL FIBRE', -85, 'Logement'),
-            { ...recentTx(2, 4, 'Virement Interac', -1600, 'Logement'), isTransfer: true },
-        ];
-
-        render(<Planning transactions={transactions} />);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Chercher mes charges' }));
-        expect(screen.getByText('Chercher et récupérer mes charges')).toBeInTheDocument();
-
-        // Recherche directe par montant 1600 et suivi en 1 clic
-        const searchInput = screen.getByLabelText(/Chercher une transaction par marchand/i);
-        fireEvent.change(searchInput, { target: { value: '1600' } });
-        fireEvent.click(screen.getAllByRole('button', { name: /Suivre Virement Interac/i })[0]);
-        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.averageAmount === 1600)).toBe(true);
-
-        // Restaure toutes les charges écartées
-        fireEvent.click(screen.getByRole('button', { name: 'Tout restaurer' }));
-        expect(useFinanceStore.getState().dismissedSubscriptions).toEqual([]);
-    });
-
-    it('« Choisir dans mes dépenses » permet de sélectionner un virement Interac, de le renommer avant ajout, de renommer en inline puis de retirer', () => {
-        const transactions: Transaction[] = [
-            { ...recentTx(1, 5, 'Virement Interac', -1600, 'Autre'), isTransfer: true },
-            recentTx(2, 6, 'CRUNCH FITNESS', -29.99, 'Loisirs'),
-        ];
-
-        render(<Planning transactions={transactions} />);
-
-        // Ouvrir le sélecteur manuel de dépenses
-        fireEvent.click(screen.getByRole('button', { name: 'Choisir dans mes dépenses' }));
-        expect(screen.getByRole('heading', { name: 'Choisir dans mes dépenses', level: 2 })).toBeInTheDocument();
-
-        // Cocher le virement Interac 1600 $ et le renommer « Loyer Appartement » en Charge fixe avant ajout
-        fireEvent.click(screen.getByRole('checkbox', { name: /Sélectionner Virement Interac/i }));
-        fireEvent.change(screen.getByLabelText(/Renommer la sélection Virement Interac/i), { target: { value: 'Loyer Appartement' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Charge fixe' }));
-
-        // Cocher CRUNCH FITNESS en parallèle et garder Abonnement
-        fireEvent.click(screen.getByRole('checkbox', { name: /Sélectionner CRUNCH FITNESS/i }));
-
-        // Ajouter la sélection
-        fireEvent.click(screen.getByRole('button', { name: /Ajouter la sélection \(2\)/i }));
-
-        let saved = useFinanceStore.getState().subscriptions ?? [];
-        expect(saved.some((s) => s.payee === 'Loyer Appartement' && s.averageAmount === 1600 && s.kind === 'fixe')).toBe(true);
-        expect(saved.some((s) => s.payee === 'CRUNCH FITNESS')).toBe(true);
-
-        // Renommage rapide direct via bouton « Renommer » visible sur la ligne
-        fireEvent.click(screen.getByRole('button', { name: /Renommer Loyer Appartement/i }));
-        fireEvent.change(screen.getByLabelText(/Nouveau nom pour Loyer Appartement/i), { target: { value: 'Loyer Plateau' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Valider' }));
-
-        saved = useFinanceStore.getState().subscriptions ?? [];
-        expect(saved.some((s) => s.payee === 'Loyer Plateau')).toBe(true);
-        expect(saved.some((s) => s.payee === 'Loyer Appartement')).toBe(false);
-
-        // Suppression directe via bouton visible « Retirer »
-        fireEvent.click(screen.getByRole('button', { name: /Loyer Plateau n'est pas un abonnement/i }));
-        expect((useFinanceStore.getState().subscriptions ?? []).some((s) => s.payee === 'Loyer Plateau')).toBe(false);
     });
 });

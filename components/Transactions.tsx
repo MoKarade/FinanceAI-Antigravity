@@ -45,6 +45,26 @@ import { markTransactionsAsDuplicate, unmarkTransactionsAsDuplicate } from '../s
 import { isCoupleMode } from '../services/couple/netWorthByOwner';
 import { runManualFintableSync } from '../services/fintable/autoSync';
 import { phraseErreurFintable } from '../services/fintable/phraseErreurFintable';
+import {
+    billDismissKey,
+    classifyRecurringKind,
+    findMatchingRecurringForTransaction,
+    recurringBillKey,
+} from '../services/recurringBills';
+import { isGenericBankingChannelKey, merchantKey } from '../services/transactions/merchantProfile';
+import {
+    computeYearlyCost,
+    dismissSubscription,
+    restoreSubscription,
+    subscriptionKey,
+    upsertSubscription,
+    type SubscriptionCadence,
+} from '../utils/subscriptions';
+import { RECURRING_CADENCE_OPTIONS } from './planning/recurringShared';
+import type { RecurringItem } from '../types';
+
+const EMPTY_SUBS: RecurringItem[] = [];
+const EMPTY_DISMISSED: string[] = [];
 
 interface TransactionsProps {
     transactions: Transaction[];
@@ -79,6 +99,8 @@ export const Transactions: React.FC<TransactionsProps> = ({
     // [REFONTE-NAV-L5] Cross-link vers le Budget (« Voir au budget » sur la catégorie filtrée).
     const navigateWithFocus = useFinanceStore(s => s.navigateWithFocus);
     const pendingFocus = useFinanceStore(s => s.pendingFocus);
+    const subscriptions = useFinanceStore(s => s.subscriptions) ?? EMPTY_SUBS;
+    const dismissedSubscriptions = useFinanceStore(s => s.dismissedSubscriptions) ?? EMPTY_DISMISSED;
     const coupleUsers = config?.users ?? [];
     const isCouple = isCoupleMode(coupleUsers); // [COUPLE-PREDICAT-COPIES] source unique
     const ownerFirstName = (i: 0 | 1): string => coupleUsers[i]?.name?.trim().split(' ')[0] || `Conjoint ${i + 1}`;
@@ -141,6 +163,12 @@ export const Transactions: React.FC<TransactionsProps> = ({
     const [newPattern, setNewPattern] = useState('');
     const [newRuleCategory, setNewRuleCategory] = useState('');
     const [saveWizardRules, setSaveWizardRules] = useState(false);
+    const [recurringDraft, setRecurringDraft] = useState<{
+        tx: Transaction;
+        name: string;
+        kind: 'fixe' | 'abonnement';
+        cadence: SubscriptionCadence;
+    } | null>(null);
     const [pendingRulePrompt, setPendingRulePrompt] = useState<{
         txId: number;
         payee: string;
@@ -414,6 +442,120 @@ export const Transactions: React.FC<TransactionsProps> = ({
     // [PH4E-OWNER-EDIT] override manuel du conjoint propriétaire (undefined = retour à l'attribution AUTO par type de poste).
     const updateOwner = (id: number, ownerId: 0 | 1 | undefined) => {
         setTransactions(prev => prev.map(t => (t.id === id ? { ...t, ownerId } : t)));
+    };
+
+    const openRecurringDraft = (tx: Transaction) => {
+        const abs = Math.abs(tx.amount);
+        const inferredKind = classifyRecurringKind({
+            payee: tx.payee,
+            category: tx.category || 'Autre',
+            averageAmount: abs,
+            yearlyCost: abs * 12,
+            dayOfMonth: 1,
+            lastDate: tx.date,
+        });
+        setRecurringDraft({
+            tx,
+            name: (tx.payee || '').trim(),
+            kind: inferredKind,
+            cadence: 'monthly',
+        });
+    };
+
+    const handleSaveRecurringDraft = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!recurringDraft) return;
+        const { tx, name, kind, cadence } = recurringDraft;
+        const trimmed = name.trim();
+        if (!trimmed) return;
+        const abs = Math.round(Math.abs(tx.amount) * 100) / 100;
+        const parsedDay = Number(String(tx.date || '').slice(8, 10));
+        const dayOfMonth = Number.isFinite(parsedDay) && parsedDay >= 1 && parsedDay <= 31 ? parsedDay : 1;
+        const sourceKey = recurringBillKey({ payee: tx.payee, averageAmount: abs });
+        const newItem: RecurringItem = {
+            payee: trimmed,
+            averageAmount: abs,
+            dayOfMonth,
+            category: tx.category || (kind === 'fixe' ? 'Logement' : 'Abonnements'),
+            lastDate: tx.date,
+            yearlyCost: computeYearlyCost(abs, cadence),
+            kind,
+            cadence,
+            ...(sourceKey ? { sourceKey } : {}),
+        };
+        const prevKey = sourceKey || subscriptionKey(newItem);
+        const dKey = billDismissKey(newItem);
+        const sKey = subscriptionKey(newItem);
+        const mGeneric = isGenericBankingChannelKey(merchantKey(tx.payee));
+        let nextDismissed = restoreSubscription(dismissedSubscriptions, dKey);
+        if (sourceKey) nextDismissed = restoreSubscription(nextDismissed, sourceKey);
+        if (!mGeneric && sKey) nextDismissed = restoreSubscription(nextDismissed, sKey);
+
+        setAppState({
+            subscriptions: upsertSubscription(subscriptions, newItem, prevKey),
+            dismissedSubscriptions: nextDismissed,
+        });
+        setRecurringDraft(null);
+        showToast(`« ${maskPayee(trimmed, isPrivacyMode)} » ajouté aux charges récurrentes.`, 'success');
+    };
+
+    const handleRemoveRecurringForTx = (tx: Transaction, matched: RecurringItem) => {
+        const bKey = recurringBillKey(matched);
+        const sKey = subscriptionKey(matched);
+        const src = (matched.sourceKey ?? '').trim().toLowerCase();
+        const mGeneric = isGenericBankingChannelKey(merchantKey(matched.payee));
+        const nextSubs = subscriptions.filter((p) => {
+            if (bKey && recurringBillKey(p) === bKey) return false;
+            if (!mGeneric && subscriptionKey(p) === sKey) return false;
+            if (src && (p.sourceKey ?? '').trim().toLowerCase() === src) return false;
+            return true;
+        });
+        const dKey = billDismissKey(matched);
+        const srcSafe = src && !isGenericBankingChannelKey(merchantKey(src)) ? src : '';
+        setAppState({
+            subscriptions: nextSubs,
+            dismissedSubscriptions: matched.manual
+                ? dismissedSubscriptions
+                : dismissSubscription(dismissedSubscriptions, {
+                    payee: dKey,
+                    ...(srcSafe ? { sourceKey: srcSafe } : {}),
+                }),
+        });
+        if (recurringDraft?.tx.id === tx.id) setRecurringDraft(null);
+        showToast(`« ${maskPayee(matched.payee, isPrivacyMode)} » retiré des charges récurrentes.`, 'success');
+    };
+
+    const renderRecurringButton = (t: Transaction, compact: boolean) => {
+        if (!Number.isFinite(t.amount) || t.amount >= 0) return null;
+        const matched = findMatchingRecurringForTransaction(t, subscriptions);
+        if (matched) {
+            return (
+                <button
+                    type="button"
+                    aria-pressed="true"
+                    onClick={() => handleRemoveRecurringForTx(t, matched)}
+                    aria-label={rowControlLabel('Retirer des charges récurrentes', t.payee, t.date, t.id, isPrivacyMode)}
+                    title={`Suivi comme « ${maskPayee(matched.payee, isPrivacyMode)} » — cliquer pour retirer`}
+                    className="touch-target min-h-11 inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-succes-texte/35 bg-succes-fond text-succes-texte text-[11px] font-semibold focus-ring shrink-0"
+                >
+                    <Icon name="check" size={13} aria-hidden="true" />
+                    <span>{compact ? '✓' : 'Récurrente'}</span>
+                </button>
+            );
+        }
+        return (
+            <button
+                type="button"
+                aria-pressed="false"
+                onClick={() => openRecurringDraft(t)}
+                aria-label={rowControlLabel('Marquer comme charge récurrente', t.payee, t.date, t.id, isPrivacyMode)}
+                title="Marquer comme charge récurrente ou abonnement"
+                className="touch-target min-h-11 inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-bordure bg-fond text-ink-300 hover:text-ink-50 hover:border-bordure-champ text-[11px] font-medium focus-ring shrink-0"
+            >
+                <Icon name="clock" size={13} aria-hidden="true" />
+                {!compact && <span>Récurrente</span>}
+            </button>
+        );
     };
 
     // [TX-CATEGORIZE] `scope: 'all'` = passe sur TOUT l'historique (avec écrasement des catégories existantes,
@@ -1094,6 +1236,93 @@ export const Transactions: React.FC<TransactionsProps> = ({
                     )}
 
 
+                    {recurringDraft && (
+                        <section
+                            role="region"
+                            aria-label="Marquer comme charge récurrente"
+                            className="gf-terminal-card rounded-2xl border border-bordure-champ bg-surface p-3.5 lg:p-4 space-y-3"
+                        >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-body font-semibold text-ink-50">
+                                    Marquer comme charge récurrente ·{' '}
+                                    <PrivateAmount className="font-mono">{formatCAD(Math.abs(recurringDraft.tx.amount))}</PrivateAmount>
+                                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => setRecurringDraft(null)}
+                                    className="touch-target min-h-11 px-3 rounded-full border border-bordure bg-fond text-meta text-ink-300 hover:text-ink-50 focus-ring"
+                                >
+                                    Annuler
+                                </button>
+                            </div>
+                            <form onSubmit={handleSaveRecurringDraft} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-2.5 items-end">
+                                <div className="flex flex-col gap-1">
+                                    <label htmlFor="tx-recurring-name" className="text-tiny font-medium text-ink-300">
+                                        Nom affiché
+                                    </label>
+                                    <input
+                                        id="tx-recurring-name"
+                                        type="text"
+                                        value={recurringDraft.name}
+                                        onChange={(e) => setRecurringDraft((prev) => prev ? { ...prev, name: e.target.value } : null)}
+                                        aria-label="Nom de la charge récurrente"
+                                        required
+                                        className="touch-target min-h-11 w-full rounded-xl border border-bordure-champ bg-fond px-3 py-1.5 text-body text-ink-50 focus-ring"
+                                    />
+                                </div>
+                                <div className="flex items-center gap-1.5" role="group" aria-label="Type de charge récurrente">
+                                    <button
+                                        type="button"
+                                        aria-pressed={recurringDraft.kind === 'fixe'}
+                                        onClick={() => setRecurringDraft((prev) => prev ? { ...prev, kind: 'fixe' } : null)}
+                                        className={`touch-target min-h-11 px-3 py-1.5 rounded-xl border text-tiny font-semibold transition-colors focus-ring ${
+                                            recurringDraft.kind === 'fixe'
+                                                ? 'border-bordure-champ bg-surface-douce text-ink-50'
+                                                : 'border-bordure bg-fond text-ink-400 hover:text-ink-200'
+                                        }`}
+                                    >
+                                        Charge fixe
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-pressed={recurringDraft.kind === 'abonnement'}
+                                        onClick={() => setRecurringDraft((prev) => prev ? { ...prev, kind: 'abonnement' } : null)}
+                                        className={`touch-target min-h-11 px-3 py-1.5 rounded-xl border text-tiny font-semibold transition-colors focus-ring ${
+                                            recurringDraft.kind === 'abonnement'
+                                                ? 'border-bordure-champ bg-surface-douce text-ink-50'
+                                                : 'border-bordure bg-fond text-ink-400 hover:text-ink-200'
+                                        }`}
+                                    >
+                                        Abonnement
+                                    </button>
+                                </div>
+                                <div className="flex flex-col gap-1">
+                                    <label htmlFor="tx-recurring-cadence" className="text-tiny font-medium text-ink-300">
+                                        Fréquence
+                                    </label>
+                                    <select
+                                        id="tx-recurring-cadence"
+                                        value={recurringDraft.cadence}
+                                        onChange={(e) => setRecurringDraft((prev) => prev ? { ...prev, cadence: e.target.value as SubscriptionCadence } : null)}
+                                        aria-label="Fréquence de la charge récurrente"
+                                        className="touch-target min-h-11 rounded-xl border border-bordure-champ bg-fond px-3 py-1.5 text-body text-ink-50 focus-ring"
+                                    >
+                                        {RECURRING_CADENCE_OPTIONS.map((opt) => (
+                                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={!recurringDraft.name.trim()}
+                                    className="touch-target min-h-11 px-4 py-1.5 rounded-full border border-bordure-champ bg-surface-douce text-tiny font-bold text-ink-50 hover:bg-fond disabled:opacity-50 focus-ring"
+                                >
+                                    Enregistrer
+                                </button>
+                            </form>
+                        </section>
+                    )}
+
                     {pendingRulePrompt && (
                         <section
                             role="region"
@@ -1404,9 +1633,12 @@ export const Transactions: React.FC<TransactionsProps> = ({
                                                                     )}
                                                                 </span>
                                                             </span>
-                                                            <PrivateAmount className={`font-mono font-bold whitespace-nowrap tabular-nums ${t.isTransfer ? 'px-2 py-0.5 rounded-full gf-delta-neutral text-ink-300 text-[12px]' : t.amount > 0 ? 'px-2 py-0.5 rounded-full gf-delta-up text-success-400 text-[12px]' : 'text-ink-50'}`}>
-                                                                {`${signe(t.amount)}${formatCAD(t.amount, { decimals: 2 })}`}
-                                                            </PrivateAmount>
+                                                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                                                                {renderRecurringButton(t, true)}
+                                                                <PrivateAmount className={`font-mono font-bold whitespace-nowrap tabular-nums ${t.isTransfer ? 'px-2 py-0.5 rounded-full gf-delta-neutral text-ink-300 text-[12px]' : t.amount > 0 ? 'px-2 py-0.5 rounded-full gf-delta-up text-success-400 text-[12px]' : 'text-ink-50'}`}>
+                                                                    {`${signe(t.amount)}${formatCAD(t.amount, { decimals: 2 })}`}
+                                                                </PrivateAmount>
+                                                            </span>
                                                         </li>
                                                     );
                                                 })}
@@ -1527,9 +1759,12 @@ export const Transactions: React.FC<TransactionsProps> = ({
                                                     </td>
                                                 )}
                                                 <td className="px-4 text-right whitespace-nowrap">
-                                                    <PrivateAmount className={`font-mono tabular-nums ${t.isTransfer ? 'px-2 py-0.5 rounded-full gf-delta-neutral text-ink-300 text-[12px] font-semibold' : t.amount > 0 ? 'px-2 py-0.5 rounded-full gf-delta-up text-success-400 text-[12px] font-semibold' : 'font-semibold text-ink-50'}`}>
-                                                        {`${signe(t.amount)}${formatCAD(t.amount, { decimals: 2 })}`}
-                                                    </PrivateAmount>
+                                                    <span className="inline-flex items-center justify-end gap-2">
+                                                        {renderRecurringButton(t, false)}
+                                                        <PrivateAmount className={`font-mono tabular-nums ${t.isTransfer ? 'px-2 py-0.5 rounded-full gf-delta-neutral text-ink-300 text-[12px] font-semibold' : t.amount > 0 ? 'px-2 py-0.5 rounded-full gf-delta-up text-success-400 text-[12px] font-semibold' : 'font-semibold text-ink-50'}`}>
+                                                            {`${signe(t.amount)}${formatCAD(t.amount, { decimals: 2 })}`}
+                                                        </PrivateAmount>
+                                                    </span>
                                                 </td>
                                             </tr>
                                         );

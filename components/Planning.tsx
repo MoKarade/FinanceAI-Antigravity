@@ -21,7 +21,6 @@ import {
     type DetectedRecurringBill,
     type MonthlyBillOccurrence,
     type RecurringCadence,
-    type RecurringSuggestion,
 } from '../services/recurringBills';
 import { showToast } from './ui/Toast';
 import { formatCAD, formatPercent } from '../utils/format';
@@ -29,8 +28,6 @@ import { computeMonthlyActualAverages } from '../utils/budgetSync';
 import { useFinanceStore } from '../store/useFinanceStore';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
 import {
-    addSubscription,
-    computeYearlyCost,
     dismissSubscription,
     isPinned,
     monthlyEquivalent,
@@ -41,8 +38,13 @@ import {
 } from '../utils/subscriptions';
 import { BillRowEditor } from './planning/BillRowEditor';
 import { AddRecurringPanel } from './planning/AddRecurringPanel';
-import { DiscoverBillsPanel, type DiscoverScanStats } from './planning/DiscoverBillsPanel';
 import { PickTransactionsPanel } from './planning/PickTransactionsPanel';
+import { SubTabs, TabPanel, type SubTabDef } from './ui/SubTabs';
+
+const ADD_MODE_TABS: ReadonlyArray<SubTabDef<'expenses' | 'manual'>> = [
+    { id: 'expenses', label: 'Depuis mes dépenses', icon: 'search' },
+    { id: 'manual', label: 'Saisir à la main', icon: 'plus' },
+];
 
 const subIcon = (payee: string): IconName => {
     const p = (payee || '').toLowerCase();
@@ -92,12 +94,10 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
 
     const [currentDate, setCurrentDate] = useState(() => new Date(refDate.getFullYear(), refDate.getMonth(), 1));
     const [expandedKey, setExpandedKey] = useState<string | null>(null);
-    const [showPickPanel, setShowPickPanel] = useState(false);
     const [showAddPanel, setShowAddPanel] = useState(false);
-    const [showDiscoverPanel, setShowDiscoverPanel] = useState(false);
+    const [addTab, setAddTab] = useState<'expenses' | 'manual'>('expenses');
     const [inlineRenameKey, setInlineRenameKey] = useState<string | null>(null);
     const [inlineRenameValue, setInlineRenameValue] = useState('');
-    const [lastScanStats, setLastScanStats] = useState<DiscoverScanStats | null>(null);
     const [confirmClearAll, setConfirmClearAll] = useState(false);
 
     const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
@@ -244,22 +244,13 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
         setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
     };
 
-    const handleSearchAndReconcile = useCallback(() => {
-        setShowPickPanel(false);
-        setShowAddPanel(false);
-        setShowDiscoverPanel(true);
+    const handleRefreshAndReconcile = useCallback(() => {
         if (transactions.length === 0) {
-            setLastScanStats(null);
             showToast("Importe d'abord tes transactions pour détecter tes charges réelles.", 'info');
             return;
         }
         const res = reconcileRecurringBills(transactions, pinnedSubs, dismissedSubs, refDate);
         setAppState({ subscriptions: res.nextPinned });
-        setLastScanStats({
-            found: res.newlyFound.length,
-            removed: res.removedInactive.length,
-            updated: res.updatedCount,
-        });
         setExpandedKey(null);
 
         const parts: string[] = [];
@@ -271,12 +262,12 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
         if (res.updatedCount > 0) parts.push(`${res.updatedCount} mise(s) à jour`);
 
         if (parts.length > 0) {
-            showToast(`Charges analysées : ${parts.join(', ')}.`, 'success');
+            showToast(`Charges actualisées : ${parts.join(', ')}.`, 'success');
         } else if (res.nextPinned.length > 0) {
             /* NOMBRE-NON-MONETAIRE : nombre de charges actives */
             showToast(`Tout est déjà à jour (${res.nextPinned.length} charge(s) active(s)).`, 'info');
         } else {
-            showToast('Utilise la recherche ci-dessous pour retrouver une charge précise.', 'info');
+            showToast("Aucune nouvelle charge récurrente détectée — utilise « + Ajouter ».", 'info');
         }
     }, [transactions, pinnedSubs, dismissedSubs, refDate, setAppState]);
 
@@ -295,26 +286,6 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
         setExpandedKey(null);
         showToast('Liste nettoyée.', 'info');
     }, [setAppState]);
-
-    const handlePinSub = useCallback((sub: RecurringItem) => {
-        if (isPinned(pinnedSubs, sub)) return;
-        setAppState({ subscriptions: addSubscription(pinnedSubs, sub) });
-        showToast(`« ${maskPayee(sub.payee, isPrivacyMode)} » épinglé — il restera après actualisation.`, 'success');
-    }, [pinnedSubs, setAppState, isPrivacyMode]);
-
-    const handleUnpinSub = useCallback((sub: RecurringItem) => {
-        const bKey = recurringBillKey(sub);
-        const key = subscriptionKey(sub);
-        const src = sub.sourceKey?.trim().toLowerCase();
-        const mGeneric = isGenericBankingChannelKey(merchantKey(sub.payee));
-        const next = pinnedSubs.filter((p) => {
-            if (bKey && recurringBillKey(p) === bKey) return false;
-            if (!mGeneric && subscriptionKey(p) === key) return false;
-            if (src && (p.sourceKey ?? '').trim().toLowerCase() === src) return false;
-            return true;
-        });
-        setAppState({ subscriptions: next });
-    }, [pinnedSubs, setAppState]);
 
     const handleDismissSub = useCallback((sub: RecurringItem) => {
         const dKey = billDismissKey(sub);
@@ -399,7 +370,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
             subscriptions: nextPinned,
             dismissedSubscriptions: nextDismissed,
         });
-        setShowPickPanel(false);
+        setShowAddPanel(false);
         showToast(
             items.length === 1
                 ? `« ${maskPayee(items[0].payee, isPrivacyMode)} » ajouté.`
@@ -427,37 +398,6 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
         showToast(`« ${maskPayee(item.payee, isPrivacyMode)} » ajouté.`, 'success');
     }, [pinnedSubs, dismissedSubs, setAppState, isPrivacyMode]);
 
-    const handleFollowSuggestion = useCallback((s: RecurringSuggestion) => {
-        const yearlyCost = s.yearlyCost > 0 ? s.yearlyCost : computeYearlyCost(s.amount, s.cadence);
-        const sourceKey = recurringBillKey({ payee: s.payee, averageAmount: s.amount });
-        const newItem: RecurringItem = {
-            payee: s.payee,
-            averageAmount: s.amount,
-            yearlyCost,
-            category: s.category || 'Autre',
-            dayOfMonth: s.dayOfMonth || 1,
-            lastDate: s.date,
-            kind: s.kind,
-            cadence: s.cadence,
-            sourceKey,
-        };
-        const dKey = billDismissKey(newItem);
-        const sKey = subscriptionKey(newItem);
-        const mGeneric = isGenericBankingChannelKey(merchantKey(s.payee));
-        const nextDismissed = dismissedSubs.filter((k) => {
-            const norm = k.trim().toLowerCase();
-            if (norm === dKey || norm === sourceKey) return false;
-            if (!mGeneric && norm === sKey) return false;
-            return true;
-        });
-        setAppState({
-            subscriptions: upsertSubscription(pinnedSubs, newItem, sourceKey),
-            dismissedSubscriptions: nextDismissed,
-        });
-        setExpandedKey(stableBillId(newItem));
-        showToast(`« ${maskPayee(newItem.payee, isPrivacyMode)} » suivi dans tes charges.`, 'success');
-    }, [pinnedSubs, dismissedSubs, setAppState, isPrivacyMode]);
-
     const handleRestoreSub = useCallback((key: string) => {
         setAppState({ dismissedSubscriptions: restoreSubscription(dismissedSubs, key) });
     }, [dismissedSubs, setAppState]);
@@ -468,12 +408,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
             dismissedSubscriptions: [],
             subscriptions: res.nextPinned,
         });
-        setLastScanStats({
-            found: res.newlyFound.length,
-            removed: res.removedInactive.length,
-            updated: res.updatedCount,
-        });
-        showToast('Toutes les charges écartées ont été restaurées.', 'success');
+        showToast('Toutes les charges retirées ont été restaurées.', 'success');
     }, [transactions, pinnedSubs, refDate, setAppState]);
 
     const focusBillFromTimeline = useCallback((billKey: string) => {
@@ -621,35 +556,14 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                                         >
                                             Renommer
                                         </button>
-                                        {pinned ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => handleUnpinSub(sub)}
-                                                aria-label={`Désépingler ${maskedName}`}
-                                                title="Épinglé — cliquer pour retirer"
-                                                className="touch-target min-h-11 text-tiny font-semibold text-ink-50 hover:text-erreur-texte px-3 py-1.5 rounded-full border border-bordure-champ bg-fond focus-ring"
-                                            >
-                                                Épinglé
-                                            </button>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                onClick={() => handlePinSub(sub)}
-                                                aria-label={`Épingler ${maskedName}`}
-                                                title="Épingler — garder dans ma liste"
-                                                className="touch-target min-h-11 text-tiny text-ink-200 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-fond hover:bg-surface-douce focus-ring"
-                                            >
-                                                Épingler
-                                            </button>
-                                        )}
                                         <button
                                             type="button"
                                             onClick={() => handleDismissSub(sub)}
                                             aria-label={`${maskedName} n'est pas un abonnement`}
-                                            title="Retirer de la liste"
+                                            title="Supprimer de la liste"
                                             className="touch-target min-h-11 text-tiny text-ink-300 hover:text-erreur-texte px-3 py-1.5 rounded-full border border-bordure bg-fond hover:bg-erreur-fond focus-ring"
                                         >
-                                            Retirer
+                                            Supprimer
                                         </button>
                                     </div>
                                 </div>
@@ -784,45 +698,23 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                     <div className="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
-                            aria-expanded={showPickPanel}
-                            onClick={() => {
-                                setShowPickPanel((v) => !v);
-                                setShowDiscoverPanel(false);
-                                setShowAddPanel(false);
-                            }}
-                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
-                        >
-                            Choisir dans mes dépenses
-                        </button>
-                        <button
-                            type="button"
-                            aria-expanded={showDiscoverPanel}
-                            onClick={handleSearchAndReconcile}
-                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
-                        >
-                            Chercher mes charges
-                        </button>
-                        <button
-                            type="button"
                             aria-expanded={showAddPanel}
                             onClick={() => {
                                 setShowAddPanel((v) => !v);
-                                setShowPickPanel(false);
-                                setShowDiscoverPanel(false);
+                                setAddTab('expenses');
                             }}
-                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
+                            className="touch-target min-h-11 px-4 py-2 rounded-full border border-bordure-champ bg-surface-douce hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring"
                         >
                             + Ajouter
                         </button>
-                        {(pinnedSubs.length > 0 || dismissedSubs.length > 0) && (
-                            <button
-                                type="button"
-                                onClick={() => setConfirmClearAll(true)}
-                                className="touch-target min-h-11 px-3.5 py-2 rounded-full border border-bordure bg-fond hover:bg-erreur-fond text-tiny text-ink-300 hover:text-erreur-texte focus-ring"
-                            >
-                                Tout effacer
-                            </button>
-                        )}
+                        <button
+                            type="button"
+                            onClick={handleRefreshAndReconcile}
+                            className="touch-target min-h-11 inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-bordure bg-fond hover:bg-surface-douce text-tiny font-semibold text-ink-200 focus-ring"
+                        >
+                            <Icon name="refresh" size={14} aria-hidden="true" />
+                            <span>Actualiser</span>
+                        </button>
                     </div>
                 </div>
 
@@ -874,38 +766,45 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                 </div>
             </section>
 
-            {showPickPanel && (
-                <PickTransactionsPanel
-                    transactions={transactions}
-                    activeBills={activeSubs}
-                    refDate={refDate}
-                    isPrivacyMode={isPrivacyMode}
-                    onAddSelected={handleAddPickedExpenses}
-                    onClose={() => setShowPickPanel(false)}
-                />
-            )}
-
-            {showDiscoverPanel && (
-                <DiscoverBillsPanel
-                    transactions={transactions}
-                    activeBills={activeSubs}
-                    dismissedKeys={dismissedSubs}
-                    refDate={refDate}
-                    isPrivacyMode={isPrivacyMode}
-                    scanStats={lastScanStats}
-                    onFollowSuggestion={handleFollowSuggestion}
-                    onRestoreDismissed={handleRestoreSub}
-                    onRestoreAllDismissed={handleRestoreAllDismissed}
-                    onClose={() => setShowDiscoverPanel(false)}
-                />
-            )}
-
             {showAddPanel && (
-                <AddRecurringPanel
-                    todayIso={todayIso}
-                    onAdd={handleAddManualSub}
-                    onCancel={() => setShowAddPanel(false)}
-                />
+                <Card className="gf-terminal-card p-4 sm:p-5 bg-surface border border-bordure-champ space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <SubTabs<'expenses' | 'manual'>
+                            idPrefix="planning-add"
+                            label="Méthode d'ajout"
+                            tabs={ADD_MODE_TABS}
+                            active={addTab}
+                            onSelect={setAddTab}
+                        />
+                        <button
+                            type="button"
+                            onClick={() => setShowAddPanel(false)}
+                            className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 text-tiny font-semibold rounded-full border border-bordure bg-fond hover:bg-surface-douce text-ink-200 focus-ring"
+                        >
+                            <Icon name="close" size={14} aria-hidden="true" />
+                            <span>Fermer</span>
+                        </button>
+                    </div>
+                    <TabPanel idPrefix="planning-add" tab="expenses" when={addTab === 'expenses'}>
+                        <PickTransactionsPanel
+                            embedded
+                            transactions={transactions}
+                            activeBills={activeSubs}
+                            refDate={refDate}
+                            isPrivacyMode={isPrivacyMode}
+                            onAddSelected={handleAddPickedExpenses}
+                            onClose={() => setShowAddPanel(false)}
+                        />
+                    </TabPanel>
+                    <TabPanel idPrefix="planning-add" tab="manual" when={addTab === 'manual'}>
+                        <AddRecurringPanel
+                            embedded
+                            todayIso={todayIso}
+                            onAdd={handleAddManualSub}
+                            onCancel={() => setShowAddPanel(false)}
+                        />
+                    </TabPanel>
+                </Card>
             )}
 
             {/* Alerte ciblée quand d'anciennes charges enregistrées ne passent plus dans les transactions */}
@@ -941,7 +840,7 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                     {activeSubs.length === 0 ? (
                         <Card className="gf-terminal-card" title="Liste des charges et abonnements">
                             <p className="text-meta text-ink-400 py-8 text-center">
-                                Aucune charge fixe ni abonnement détecté pour l&apos;instant. Clique sur « Chercher mes charges » ou « + Ajouter ».
+                                Aucune charge fixe ni abonnement suivi. Clique sur « + Ajouter » ou sur « Récurrente » dans Transactions.
                             </p>
                         </Card>
                     ) : (
@@ -965,31 +864,53 @@ export const Planning: React.FC<PlanningProps> = ({ transactions }) => {
                         </>
                     )}
 
-                    {!showDiscoverPanel && dismissedSubs.length > 0 && (
-                        <details className="gf-terminal-card rounded-card border border-bordure bg-surface px-4 py-2.5 text-tiny text-ink-400">
-                            <summary className="cursor-pointer touch-target min-h-11 focus-ring rounded-sm inline-flex items-center">
-                                {/* NOMBRE-NON-MONETAIRE : nombre d'éléments écartés */}
-                                {dismissedSubs.length} élément(s) écarté(s) ou annulé(s)
-                            </summary>
-                            <ul className="mt-2 space-y-1.5 pb-1">
-                                {dismissedSubs.map((key) => {
-                                    const label = (key.split('|')[0] ?? key).trim() || key;
-                                    return (
-                                        <li key={key} className="gf-row flex items-center justify-between gap-2 px-2 py-1 rounded-lg">
-                                            <PrivateText className="text-ink-300 truncate">{label}</PrivateText>
+                    {(dismissedSubs.length > 0 || pinnedSubs.length > 0) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            {dismissedSubs.length > 0 ? (
+                                <details className="gf-terminal-card flex-1 min-w-[220px] rounded-card border border-bordure bg-surface px-4 py-2 text-tiny text-ink-400">
+                                    <summary className="cursor-pointer touch-target min-h-11 focus-ring rounded-sm inline-flex items-center">
+                                        {/* NOMBRE-NON-MONETAIRE : nombre d'éléments retirés */}
+                                        {dismissedSubs.length} élément(s) retiré(s)
+                                    </summary>
+                                    <div className="mt-2 space-y-2 pb-1">
+                                        <div className="flex justify-end">
                                             <button
                                                 type="button"
-                                                onClick={() => handleRestoreSub(key)}
-                                                aria-label={`Réafficher ${maskPayee(label, isPrivacyMode)} dans les abonnements détectés`}
-                                                className="touch-target min-h-11 text-tiny text-ink-300 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-surface-douce focus-ring"
+                                                onClick={handleRestoreAllDismissed}
+                                                className="touch-target min-h-11 text-tiny font-semibold text-ink-100 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure-champ bg-surface-douce focus-ring"
                                             >
-                                                Réafficher
+                                                Tout restaurer
                                             </button>
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </details>
+                                        </div>
+                                        <ul className="space-y-1.5">
+                                            {dismissedSubs.map((key) => {
+                                                const label = (key.split('|')[0] ?? key).trim() || key;
+                                                return (
+                                                    <li key={key} className="gf-row flex items-center justify-between gap-2 px-2 py-1 rounded-lg">
+                                                        <PrivateText className="text-ink-300 truncate">{label}</PrivateText>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleRestoreSub(key)}
+                                                            aria-label={`Réafficher ${maskPayee(label, isPrivacyMode)} dans les abonnements détectés`}
+                                                            className="touch-target min-h-11 text-tiny text-ink-300 hover:text-ink-50 px-3 py-1.5 rounded-full border border-bordure bg-surface-douce focus-ring"
+                                                        >
+                                                            Réafficher
+                                                        </button>
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    </div>
+                                </details>
+                            ) : <span />}
+                            <button
+                                type="button"
+                                onClick={() => setConfirmClearAll(true)}
+                                className="touch-target min-h-11 px-3.5 py-2 rounded-full border border-bordure bg-fond hover:bg-erreur-fond text-tiny text-ink-300 hover:text-erreur-texte focus-ring"
+                            >
+                                Tout effacer
+                            </button>
+                        </div>
                     )}
                 </div>
 

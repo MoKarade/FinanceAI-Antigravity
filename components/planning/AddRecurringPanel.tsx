@@ -8,6 +8,7 @@ interface AddRecurringPanelProps {
     todayIso: string;
     onAdd: (item: RecurringItem) => void;
     onCancel: () => void;
+    embedded?: boolean;
 }
 
 const INPUT_CLASS =
@@ -20,6 +21,7 @@ export const AddRecurringPanel: React.FC<AddRecurringPanelProps> = ({
     todayIso,
     onAdd,
     onCancel,
+    embedded = false,
 }) => {
     const idPrefix = useId();
     const [payee, setPayee] = useState('');
@@ -62,20 +64,24 @@ export const AddRecurringPanel: React.FC<AddRecurringPanelProps> = ({
         <form
             onSubmit={handleSubmit}
             aria-label="Ajouter une charge fixe ou un abonnement"
-            className="gf-terminal-card rounded-2xl border border-bordure-champ bg-surface p-4 sm:p-5 flex flex-col gap-3"
+            className={embedded
+                ? 'flex flex-col gap-3'
+                : 'gf-terminal-card rounded-2xl border border-bordure-champ bg-surface p-4 sm:p-5 flex flex-col gap-3'}
         >
-            <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[16px] font-semibold text-ink-50">
-                    Nouvelle charge fixe ou abonnement
-                </h2>
-                <button
-                    type="button"
-                    onClick={onCancel}
-                    className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-fond text-tiny text-ink-300 hover:text-ink-50 focus-ring"
-                >
-                    Fermer
-                </button>
-            </div>
+            {!embedded && (
+                <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-[16px] font-semibold text-ink-50">
+                        Nouvelle charge fixe ou abonnement
+                    </h2>
+                    <button
+                        type="button"
+                        onClick={onCancel}
+                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure bg-fond text-tiny text-ink-300 hover:text-ink-50 focus-ring"
+                    >
+                        Fermer
+                    </button>
+                </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <div className="flex flex-col gap-1">

@@ -730,7 +730,7 @@ export function findMatchingBillHistory(
 
     return transactions
         .filter((t) => {
-            if (!isRealExpenseForBills(t)) return false;
+            if (!isSelectableTransactionExpense(t, true)) return false;
             const iso = normalizeIsoDate(t.date);
             if (!iso) return false;
             const tm = merchantKey(t.payee ?? '');
@@ -769,7 +769,7 @@ export function buildMonthlyBillTimeline(
 
     const txInMonth = new Map<string, Array<{ date: string; amount: number }>>();
     for (const t of transactions) {
-        if (!isRealExpenseForBills(t)) continue;
+        if (!isSelectableTransactionExpense(t, true)) continue;
         const iso = normalizeIsoDate(t.date);
         if (!iso || !iso.startsWith(monthPrefix)) continue;
         const mKey = merchantKey(t.payee ?? '') || subscriptionKey({ payee: t.payee });
@@ -881,7 +881,7 @@ export function computeRecurringBillMonthSummary(
 
     const amountsByMerchantKey = new Map<string, number[]>();
     for (const t of transactions) {
-        if (!isRealExpenseForBills(t)) continue;
+        if (!isSelectableTransactionExpense(t, true)) continue;
         const iso = normalizeIsoDate(t.date);
         if (!iso || !iso.startsWith(monthPrefix)) continue;
         const k = merchantKey(t.payee ?? '') || subscriptionKey({ payee: t.payee });
@@ -1259,12 +1259,40 @@ export function findRecurringSuggestions(
         .slice(0, limit);
 }
 
-function isSelectableTransactionExpense(t: Transaction, includeAllNonInternal: boolean): boolean {
-    if (!includeAllNonInternal) return isRealExpenseForBills(t);
-    if (t.isDuplicate || !Number.isFinite(t.amount) || t.amount >= 0) return false;
-    if (!t.isTransfer && !isTransferOrVirement(t)) return true;
-    const payeeNorm = (t.payee ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
-    return !isInternalTransferLabel(payeeNorm);
+function isSelectableTransactionExpense(t: Transaction, includeAllOutflows: boolean): boolean {
+    if (!includeAllOutflows) return isRealExpenseForBills(t);
+    return !t.isDuplicate && Number.isFinite(t.amount) && t.amount < 0;
+}
+
+/**
+ * Retourne la charge récurrente déjà suivie correspondant à une transaction donnée (même marchand ou même
+ * canal générique + tranche de montant), ou `undefined` si aucune ne correspond.
+ */
+export function findMatchingRecurringForTransaction(
+    t: Pick<Transaction, 'payee' | 'amount'>,
+    bills: readonly RecurringItem[],
+): RecurringItem | undefined {
+    if (!Number.isFinite(t.amount) || t.amount >= 0 || bills.length === 0) return undefined;
+    const abs = Math.abs(t.amount);
+    const txBillKey = recurringBillKey({ payee: t.payee, averageAmount: abs });
+    const txMKey = merchantKey(t.payee ?? '');
+    const txIsGeneric = isGenericBankingChannelKey(txMKey);
+
+    for (const b of bills) {
+        const bKey = recurringBillKey(b);
+        const bSrc = (b.sourceKey ?? '').trim().toLowerCase();
+        if (txBillKey && (bKey === txBillKey || (bSrc !== '' && bSrc === txBillKey))) {
+            return b;
+        }
+        if (!txIsGeneric && txMKey) {
+            const bMKey = merchantKey(b.payee ?? '');
+            const bSrcMKey = bSrc ? merchantKey(bSrc) : '';
+            if (bMKey === txMKey || (bSrcMKey !== '' && bSrcMKey === txMKey)) {
+                return b;
+            }
+        }
+    }
+    return undefined;
 }
 
 function collectGroupedExpenseSuggestions(

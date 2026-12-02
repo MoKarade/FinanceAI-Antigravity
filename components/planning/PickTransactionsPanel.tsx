@@ -21,6 +21,7 @@ interface PickTransactionsPanelProps {
     isPrivacyMode: boolean;
     onAddSelected: (items: RecurringItem[]) => void;
     onClose: () => void;
+    embedded?: boolean;
 }
 
 interface SelectedDraft {
@@ -41,6 +42,7 @@ export const PickTransactionsPanel: React.FC<PickTransactionsPanelProps> = ({
     isPrivacyMode,
     onAddSelected,
     onClose,
+    embedded = false,
 }) => {
     const [query, setQuery] = useState('');
     const [filterMode, setFilterMode] = useState<'unfollowed' | 'all'>('unfollowed');
@@ -103,47 +105,57 @@ export const PickTransactionsPanel: React.FC<PickTransactionsPanelProps> = ({
         });
     };
 
+    const buildItemFromSuggestion = (
+        suggestion: RecurringSuggestion,
+        customPayee: string,
+        kind: 'fixe' | 'abonnement',
+        cadence: SubscriptionCadence,
+    ): RecurringItem => {
+        const finalName = customPayee.trim() || suggestion.payee;
+        const sourceKey = recurringBillKey({ payee: suggestion.payee, averageAmount: suggestion.amount });
+        const yearlyCost = computeYearlyCost(suggestion.amount, cadence);
+        return {
+            payee: finalName,
+            averageAmount: suggestion.amount,
+            dayOfMonth: suggestion.dayOfMonth || 1,
+            category: suggestion.category || (kind === 'fixe' ? 'Logement' : 'Abonnements'),
+            lastDate: suggestion.date,
+            yearlyCost,
+            kind,
+            cadence,
+            ...(sourceKey ? { sourceKey } : {}),
+        };
+    };
+
     const handleConfirmSelection = () => {
         if (selectedDrafts.length === 0) return;
-        const items: RecurringItem[] = selectedDrafts.map(({ suggestion, customPayee, kind, cadence }) => {
-            const finalName = customPayee.trim() || suggestion.payee;
-            const sourceKey = recurringBillKey({ payee: suggestion.payee, averageAmount: suggestion.amount });
-            const yearlyCost = computeYearlyCost(suggestion.amount, cadence);
-            return {
-                payee: finalName,
-                averageAmount: suggestion.amount,
-                dayOfMonth: suggestion.dayOfMonth || 1,
-                category: suggestion.category || (kind === 'fixe' ? 'Logement' : 'Abonnements'),
-                lastDate: suggestion.date,
-                yearlyCost,
-                kind,
-                cadence,
-                ...(sourceKey && sourceKey !== finalName.toLowerCase() ? { sourceKey } : { sourceKey }),
-            };
-        });
+        const items = selectedDrafts.map(({ suggestion, customPayee, kind, cadence }) =>
+            buildItemFromSuggestion(suggestion, customPayee, kind, cadence));
         onAddSelected(items);
     };
 
-    return (
-        <Card className="gf-terminal-card p-4 sm:p-5 bg-surface border border-bordure-champ space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <h2 className="text-body font-bold text-ink-50">
-                        Choisir dans mes dépenses
-                    </h2>
-                    <p className="text-tiny text-ink-400 mt-0.5">
-                        Coche les dépenses à suivre, renomme-les librement et classe-les en abonnement ou charge fixe.
-                    </p>
+    const content = (
+        <div className="space-y-4">
+            {!embedded && (
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <h2 className="text-body font-bold text-ink-50">
+                            Depuis mes dépenses
+                        </h2>
+                        <p className="text-tiny text-ink-400 mt-0.5">
+                            Clique sur « + Suivre » en 1 clic, ou coche plusieurs lignes pour les renommer avant ajout.
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 text-tiny font-semibold rounded-full border border-bordure bg-fond hover:bg-surface-douce text-ink-200 focus-ring cursor-pointer"
+                    >
+                        <Icon name="close" size={14} />
+                        <span>Fermer</span>
+                    </button>
                 </div>
-                <button
-                    type="button"
-                    onClick={onClose}
-                    className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-1.5 text-tiny font-semibold rounded-full border border-bordure bg-fond hover:bg-surface-douce text-ink-200 focus-ring cursor-pointer"
-                >
-                    <Icon name="close" size={14} />
-                    <span>Fermer</span>
-                </button>
-            </div>
+            )}
 
             <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center">
                 <div className="relative flex-1 min-w-0">
@@ -258,6 +270,23 @@ export const PickTransactionsPanel: React.FC<PickTransactionsPanelProps> = ({
                                             {formatCAD(s.amount)}
                                         </PrivateAmount>
                                     </button>
+                                    {!tracked && !checked && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onAddSelected([
+                                                buildItemFromSuggestion(
+                                                    s,
+                                                    s.payee,
+                                                    s.kind === 'fixe' ? 'fixe' : 'abonnement',
+                                                    s.cadence,
+                                                ),
+                                            ])}
+                                            aria-label={`Suivre ${maskedName}`}
+                                            className="touch-target min-h-11 px-3 py-1.5 rounded-full border border-bordure-champ bg-surface hover:bg-fond text-tiny font-semibold text-ink-50 focus-ring shrink-0"
+                                        >
+                                            + Suivre
+                                        </button>
+                                    )}
                                 </div>
 
                                 {draft && (
@@ -360,6 +389,14 @@ export const PickTransactionsPanel: React.FC<PickTransactionsPanelProps> = ({
                     </button>
                 </div>
             </div>
+        </div>
+    );
+
+    if (embedded) return content;
+
+    return (
+        <Card className="gf-terminal-card p-4 sm:p-5 bg-surface border border-bordure-champ">
+            {content}
         </Card>
     );
 };
