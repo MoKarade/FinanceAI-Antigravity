@@ -1,7 +1,8 @@
 import { Tab } from '../../types';
+import { sliceDailyRangeByX } from '../../services/projection/dailyCurve';
 import type { ProjectionChartPoint } from '../../services/projection/types';
 import type { IconName } from '../ui/Icon';
-import type { HorizonCle, LentilleHero } from './types';
+import type { HorizonCle, LentilleHero, PointTrajectoire } from './types';
 
 export const EMPTY_CHART_POINTS: ProjectionChartPoint[] = [];
 export const X_AXIS_DOMAIN: ['dataMin', 'dataMax'] = ['dataMin', 'dataMax'];
@@ -139,4 +140,187 @@ export function construireSerie1Mois(
         const ratio = i / 29;
         return Math.max(0, Math.round(depart + (valeurActuelle - depart) * ratio));
     });
+}
+
+export interface BornesHorizonAccueil {
+    bornes: [number, number];
+    estPasseSeul: boolean;
+    borneHauteExacte: boolean;
+}
+
+/**
+ * Calcule les bornes temporelles exactes de la fenêtre Accueil selon l'horizon choisi.
+ * Sur 1M et 3M, la fenêtre reste strictement bornée aux 1 ou 3 derniers mois réels jusqu'à aujourd'hui
+ * dès qu'un historique passé réel existe (aligné Google Finance).
+ */
+export function calculerBornesHorizonAccueil(params: {
+    horizon: HorizonCle;
+    pastStartIndex: number;
+    lastMonthIndex: number;
+    xAuj: number;
+    startYear: number;
+    startMonth: number;
+}): BornesHorizonAccueil {
+    const { horizon, pastStartIndex, lastMonthIndex, xAuj, startYear, startMonth } = params;
+    const minMois = Math.min(pastStartIndex, xAuj);
+    const maxMois = Math.max(lastMonthIndex, xAuj);
+    const aPasseReel = minMois < xAuj - 0.05;
+
+    if (horizon === '1M') {
+        return aPasseReel
+            ? { bornes: [Math.max(minMois, xAuj - 1), xAuj], estPasseSeul: true, borneHauteExacte: true }
+            : { bornes: [xAuj, Math.min(maxMois, xAuj + 1)], estPasseSeul: false, borneHauteExacte: true };
+    }
+    if (horizon === '3M') {
+        return aPasseReel
+            ? { bornes: [Math.max(minMois, xAuj - 3), xAuj], estPasseSeul: true, borneHauteExacte: true }
+            : { bornes: [xAuj, Math.min(maxMois, xAuj + 3)], estPasseSeul: false, borneHauteExacte: true };
+    }
+    if (horizon === '1A') {
+        return {
+            bornes: [Math.max(minMois, xAuj - 12), Math.min(maxMois, xAuj + 12)],
+            estPasseSeul: false,
+            borneHauteExacte: true,
+        };
+    }
+    if (horizon === '5A') {
+        return {
+            bornes: [Math.max(minMois, xAuj - 12), Math.min(maxMois, xAuj + 60)],
+            estPasseSeul: false,
+            borneHauteExacte: true,
+        };
+    }
+    if (horizon === '10A') {
+        return {
+            bornes: [Math.max(minMois, xAuj - 24), Math.min(maxMois, xAuj + 120)],
+            estPasseSeul: false,
+            borneHauteExacte: true,
+        };
+    }
+    if (horizon === '2025') {
+        const idxJan2025 = (2025 - startYear) * 12 - startMonth;
+        return {
+            bornes: [Math.max(minMois, idxJan2025), Math.min(maxMois, xAuj + 36)],
+            estPasseSeul: false,
+            borneHauteExacte: true,
+        };
+    }
+    return { bornes: [minMois, maxMois], estPasseSeul: false, borneHauteExacte: false };
+}
+
+/**
+ * Découpe la série quotidienne sur [loX, hiX].
+ * Quand `borneHauteExacte` est vrai, s'arrête exactement à `hiX` sans inclure le mois suivant
+ * (évite toute fuite de jours projetés dans 1M/3M passé réel).
+ */
+export function trancherFenetreQuotidienneExacte(
+    daily: ReadonlyArray<ProjectionChartPoint>,
+    loX: number,
+    hiX: number,
+    borneHauteExacte: boolean,
+): [number, number] {
+    if (daily.length === 0 || !Number.isFinite(loX) || !Number.isFinite(hiX)) {
+        return [0, 0];
+    }
+    if (!borneHauteExacte) {
+        return sliceDailyRangeByX(daily, loX, hiX);
+    }
+    let lo = 0;
+    let hi = daily.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (daily[mid]!.monthIndex < loX - 1e-4) lo = mid + 1;
+        else hi = mid;
+    }
+    const from = lo;
+
+    lo = from;
+    hi = daily.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (daily[mid]!.monthIndex <= hiX + 1e-4) lo = mid + 1;
+        else hi = mid;
+    }
+    const to = lo;
+    return [from, Math.max(from, to)];
+}
+
+export interface VariationFenetreAccueil {
+    min: number;
+    max: number;
+    debut: number;
+    fin: number;
+    diff: number;
+    pct: number | null;
+    libelleBadge: string;
+    libelleResume: string;
+    estProjete: boolean;
+}
+
+/**
+ * Source unique pour le badge du haut et la barre de résumé sous la courbe :
+ * garantit un écart ($ et %) et un libellé strictement identiques aux deux endroits.
+ */
+export function calculerVariationFenetreAccueil(params: {
+    horizon: HorizonCle;
+    estPasseSeul: boolean;
+    points: ReadonlyArray<Pick<PointTrajectoire, 'monthIndex' | 'valeur'>>;
+    valeurAncre: number | null;
+    xAuj: number;
+}): VariationFenetreAccueil | null {
+    const { horizon, estPasseSeul, points, valeurAncre, xAuj } = params;
+    const valides = points.filter(
+        (p): p is { monthIndex: number; valeur: number } =>
+            typeof p.valeur === 'number' && Number.isFinite(p.valeur),
+    );
+    if (valides.length < 2) return null;
+
+    let min = Infinity;
+    let max = -Infinity;
+    for (const p of valides) {
+        if (p.valeur < min) min = p.valeur;
+        if (p.valeur > max) max = p.valeur;
+    }
+
+    const premier = valides[0]!;
+    const dernier = valides[valides.length - 1]!;
+    const estCourt = horizon === '1M' || horizon === '3M';
+
+    let debut: number;
+    let fin: number;
+    let estProjete: boolean;
+    let libelleBadge: string;
+    let libelleResume: string;
+
+    if (estCourt && (estPasseSeul || dernier.monthIndex <= xAuj + 0.05)) {
+        debut = premier.valeur;
+        fin = dernier.valeur;
+        estProjete = false;
+        libelleBadge = horizon;
+        libelleResume = `sur ${horizon}`;
+    } else if (estCourt) {
+        debut = typeof valeurAncre === 'number' && Number.isFinite(valeurAncre) ? valeurAncre : premier.valeur;
+        fin = dernier.valeur;
+        estProjete = true;
+        libelleBadge = `${horizon} projeté`;
+        libelleResume = `projeté sur ${horizon}`;
+    } else if (horizon === '2025') {
+        debut = premier.valeur;
+        fin = dernier.valeur;
+        estProjete = dernier.monthIndex > xAuj + 0.05;
+        libelleBadge = estProjete ? '2025→ projeté' : '2025→';
+        libelleResume = estProjete ? 'projeté depuis 2025' : 'depuis 2025';
+    } else {
+        debut = typeof valeurAncre === 'number' && Number.isFinite(valeurAncre) ? valeurAncre : premier.valeur;
+        fin = dernier.valeur;
+        estProjete = dernier.monthIndex > xAuj + 0.05;
+        libelleBadge = estProjete ? `${horizon} projeté` : horizon;
+        libelleResume = estProjete
+            ? (horizon === 'MAX' ? 'projeté (MAX)' : `projeté sur ${horizon}`)
+            : `sur ${horizon}`;
+    }
+
+    const diff = fin - debut;
+    const pct = Math.abs(debut) > 100 ? (diff / Math.abs(debut)) * 100 : null;
+    return { min, max, debut, fin, diff, pct, libelleBadge, libelleResume, estProjete };
 }

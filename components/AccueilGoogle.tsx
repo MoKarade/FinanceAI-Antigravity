@@ -19,7 +19,6 @@ import {
 } from '../services/projection/dailyRefine';
 import {
     mergeDailyRealPoint,
-    sliceDailyRangeByX,
     decimateForRender,
     realOnlyMonthPoints,
     buildEnrichedMonth,
@@ -49,6 +48,9 @@ import {
     HORIZONS,
     RENDER_MAX_POINTS,
     calculerEchelleNetteSerree,
+    calculerBornesHorizonAccueil,
+    trancherFenetreQuotidienneExacte,
+    calculerVariationFenetreAccueil,
 } from './accueil/accueilHelpers';
 import { useAccueilPresentFigures, useAccueilSecondaryPanels } from './accueil/useAccueilData';
 import { AccueilOmniboxBar } from './accueil/AccueilOmniboxBar';
@@ -327,30 +329,18 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
 
     // Bornes temporelles de la fenêtre selon l'horizon sélectionné (1M, 3M, 1A, 5A, 10A, MAX = Tout)
     const xAuj = todayAxisX ?? todayMonthIndex;
-    const bornesHorizonMois = useMemo<[number, number]>(() => {
-        const minMois = Math.min(pastStartIndex, xAuj);
-        const maxMois = Math.max(lastMonthIndex, xAuj);
-        if (horizon === '1M') {
-            return [Math.max(minMois, xAuj - 1), Math.min(maxMois, xAuj + 1)];
-        }
-        if (horizon === '3M') {
-            return [Math.max(minMois, xAuj - 3), Math.min(maxMois, xAuj + 3)];
-        }
-        if (horizon === '1A') {
-            return [Math.max(minMois, xAuj - 12), Math.min(maxMois, xAuj + 12)];
-        }
-        if (horizon === '5A') {
-            return [Math.max(minMois, xAuj - 12), Math.min(maxMois, xAuj + 60)];
-        }
-        if (horizon === '2025') {
-            const idxJan2025 = (2025 - startYear) * 12 - startMonth;
-            return [Math.max(minMois, idxJan2025), Math.min(maxMois, xAuj + 36)];
-        }
-        if (horizon === '10A') {
-            return [Math.max(minMois, xAuj - 24), Math.min(maxMois, xAuj + 120)];
-        }
-        return [minMois, maxMois];
-    }, [horizon, pastStartIndex, lastMonthIndex, xAuj, startYear, startMonth]);
+    const { bornes: bornesHorizonMois, estPasseSeul, borneHauteExacte } = useMemo(
+        () =>
+            calculerBornesHorizonAccueil({
+                horizon,
+                pastStartIndex,
+                lastMonthIndex,
+                xAuj,
+                startYear,
+                startMonth,
+            }),
+        [horizon, pastStartIndex, lastMonthIndex, xAuj, startYear, startMonth],
+    );
 
     const minMonthWindow = Math.floor(bornesHorizonMois[0]) - 2;
     const maxMonthWindow = Math.ceil(bornesHorizonMois[1]) + 2;
@@ -490,9 +480,13 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
     );
 
     const dailyWindowRange = useMemo<[number, number]>(() => {
-        if (dailyAll.length === 0) return [0, 0];
-        return sliceDailyRangeByX(dailyAll, bornesHorizonMois[0], bornesHorizonMois[1]);
-    }, [dailyAll, bornesHorizonMois]);
+        return trancherFenetreQuotidienneExacte(
+            dailyAll,
+            bornesHorizonMois[0],
+            bornesHorizonMois[1],
+            borneHauteExacte,
+        );
+    }, [dailyAll, bornesHorizonMois, borneHauteExacte]);
 
     const daysInWindow = useMemo<ProjectionChartPoint[]>(
         () => dailyAll.slice(dailyWindowRange[0], dailyWindowRange[1]),
@@ -506,7 +500,7 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
             return decimateForRender(daysInWindow, dailyWindowRange[0], RENDER_MAX_POINTS);
         }
         const filtree = displayData.filter(
-            (p) => p.monthIndex >= bornesHorizonMois[0] && p.monthIndex <= bornesHorizonMois[1],
+            (p) => p.monthIndex >= bornesHorizonMois[0] - 0.01 && p.monthIndex <= bornesHorizonMois[1] + 0.01,
         );
         return filtree.length >= 2 ? filtree : displayData;
     }, [isDailyCurve, daysInWindow, dailyWindowRange, displayData, bornesHorizonMois]);
@@ -723,20 +717,6 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
         return calculerEchelleNetteSerree(valeurs);
     }, [donneesTrajectoire, modeCourbe, lentilleHero, runMC, tempsFortsActifs, horizon, fireNumber]);
 
-    const resumeFenetre = useMemo(() => {
-        const vals = donneesTrajectoire
-            .map((p) => p.valeur)
-            .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-        if (vals.length < 2) return null;
-        const debut = vals[0]!;
-        const fin = vals[vals.length - 1]!;
-        const min = Math.min(...vals);
-        const max = Math.max(...vals);
-        const diff = fin - debut;
-        const pct = Math.abs(debut) > 100 ? (diff / Math.abs(debut)) * 100 : null;
-        return { min, max, debut, fin, diff, pct };
-    }, [donneesTrajectoire]);
-
     const pointInspecte = pointEpingle ?? pointSurvole;
 
     // Repères identiques à FutureProjection.tsx : Jalon FIRE, Retraite, Fin d'horizon
@@ -778,37 +758,17 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
         );
     }, [tempsFortsActifs, donneesTrajectoire]);
 
-    const gainHorizon = useMemo(() => {
-        if (donneesTrajectoire.length < 2) return null;
-        const debut =
-            (pointAncre ? extraireValeurLentillePoint(pointAncre) : null) ??
-            donneesTrajectoire[0]?.valeur;
-        const milieu = donneesTrajectoire[Math.floor(donneesTrajectoire.length / 2)];
-        const fin = donneesTrajectoire[donneesTrajectoire.length - 1];
-        if (
-            typeof debut !== 'number' ||
-            !Number.isFinite(debut) ||
-            !fin ||
-            typeof fin.valeur !== 'number' ||
-            !Number.isFinite(fin.valeur)
-        ) {
-            return null;
-        }
-        const diff = fin.valeur - debut;
-        const pct = Math.abs(debut) > 100 ? (diff / Math.abs(debut)) * 100 : null;
-        const calFin = calendarFromMonthIndex(startYear, startMonth, Math.floor(fin.monthIndex));
-        const calMilieu = milieu
-            ? calendarFromMonthIndex(startYear, startMonth, Math.floor(milieu.monthIndex))
-            : calFin;
-        return {
-            diff,
-            pct,
-            fin: fin.valeur,
-            anneeFin: fin.dateLabel || (fin.year !== undefined ? `${fin.year}` : `${calFin.year}`),
-            milieuValeur: milieu?.valeur ?? debut,
-            anneeMilieu: milieu?.year !== undefined ? `${milieu.year}` : `${calMilieu.year}`,
-        };
-    }, [donneesTrajectoire, pointAncre, extraireValeurLentillePoint, startYear, startMonth]);
+    const variationFenetre = useMemo(
+        () =>
+            calculerVariationFenetreAccueil({
+                horizon,
+                estPasseSeul,
+                points: donneesTrajectoire,
+                valeurAncre: pointAncre ? extraireValeurLentillePoint(pointAncre) : null,
+                xAuj,
+            }),
+        [horizon, estPasseSeul, donneesTrajectoire, pointAncre, extraireValeurLentillePoint, xAuj],
+    );
 
     const formatTickXAccueil = useCallback(
         (val: number): string => {
@@ -931,7 +891,7 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
                     liquidites={liquidites}
                     realEstateEquity={realEstateEquity}
                     variation={variation}
-                    gainHorizon={gainHorizon}
+                    gainHorizon={variationFenetre}
                     horizon={horizon}
                     setHorizon={setHorizon}
                     onBasculerHorizonSuivant={basculerHorizonSuivant}
@@ -946,7 +906,7 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
                     pointEpingle={pointEpingle}
                     setPointEpingle={setPointEpingle}
                     setPointSurvole={setPointSurvole}
-                    resumeFenetre={resumeFenetre}
+                    resumeFenetre={variationFenetre}
                     hasMcSeries={hasMcSeries}
                     projectionStatus={projectionStatus}
                     hasPastCurveCalibration={Boolean(pastCurveCalibration)}
@@ -982,32 +942,36 @@ export const AccueilGoogle: React.FC<AccueilGoogleProps> = ({
                     patrimoineKpiValue={patrimoineKpi?.value}
                 />
 
-                <MarketImpactCard
-                    summary={marketImpact}
-                    compact
-                    onOpenMarkets={() => setActiveTab(Tab.INVESTMENTS)}
-                />
+                <div className="gf-scroll-reveal">
+                    <MarketImpactCard
+                        summary={marketImpact}
+                        compact
+                        onOpenMarkets={() => setActiveTab(Tab.INVESTMENTS)}
+                    />
+                </div>
 
-                <AccueilColonnesPatrimoine
-                    activeTab={activeTab}
-                    lentilleHero={lentilleHero}
-                    setActiveTab={setActiveTab}
-                    navigateWithFocus={navigateWithFocus}
-                    isPrivacyMode={isPrivacyMode}
-                    positionsSuivies={positionsSuivies}
-                    valoriaSignals={valoriaSignals}
-                    valoriaWatchlist={state.valoriaWatchlist ?? []}
-                    partsRepartition={partsRepartition}
-                    partSelectionnee={partSelectionnee}
-                    segmentActif={segmentActif}
-                    setSegmentActif={setSegmentActif}
-                    epargneMensuelle={epargneMensuelle}
-                    prioritesPlanAction={prioritesPlanAction}
-                    operationsRecentes={operationsRecentes}
-                    prochainsJalons={prochainsJalons}
-                    anneeActuelle={anneeActuelle}
-                    colonnesRepartition={colonnesRepartition}
-                />
+                <div className="gf-scroll-reveal">
+                    <AccueilColonnesPatrimoine
+                        activeTab={activeTab}
+                        lentilleHero={lentilleHero}
+                        setActiveTab={setActiveTab}
+                        navigateWithFocus={navigateWithFocus}
+                        isPrivacyMode={isPrivacyMode}
+                        positionsSuivies={positionsSuivies}
+                        valoriaSignals={valoriaSignals}
+                        valoriaWatchlist={state.valoriaWatchlist ?? []}
+                        partsRepartition={partsRepartition}
+                        partSelectionnee={partSelectionnee}
+                        segmentActif={segmentActif}
+                        setSegmentActif={setSegmentActif}
+                        epargneMensuelle={epargneMensuelle}
+                        prioritesPlanAction={prioritesPlanAction}
+                        operationsRecentes={operationsRecentes}
+                        prochainsJalons={prochainsJalons}
+                        anneeActuelle={anneeActuelle}
+                        colonnesRepartition={colonnesRepartition}
+                    />
+                </div>
             </section>
 
             <HubConnexionsModal

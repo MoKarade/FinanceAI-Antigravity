@@ -201,7 +201,7 @@ interface AccueilHeroTrajectoireProps {
     liquidites: number;
     realEstateEquity: number;
     variation: { diff: number; pct: number | null } | null;
-    gainHorizon: { diff: number; pct: number | null } | null;
+    gainHorizon: { diff: number; pct: number | null; libelleBadge?: string; libelleResume?: string } | null;
     horizon: HorizonCle;
     setHorizon: (h: HorizonCle) => void;
     onBasculerHorizonSuivant: () => void;
@@ -216,7 +216,7 @@ interface AccueilHeroTrajectoireProps {
     pointEpingle: PointTrajectoire | null;
     setPointEpingle: React.Dispatch<React.SetStateAction<PointTrajectoire | null>>;
     setPointSurvole: React.Dispatch<React.SetStateAction<PointTrajectoire | null>>;
-    resumeFenetre: { min: number; max: number; diff: number; pct: number | null } | null;
+    resumeFenetre: { min: number; max: number; diff: number; pct: number | null; libelleBadge?: string; libelleResume?: string } | null;
     hasMcSeries: boolean;
     projectionStatus: string;
     hasPastCurveCalibration: boolean;
@@ -310,33 +310,34 @@ export const AccueilHeroTrajectoire: React.FC<AccueilHeroTrajectoireProps> = ({
                         className="font-mono tabular-nums text-3xl sm:text-5xl font-bold tracking-normal text-ink-50 leading-none"
                     />
 
-                    {variation && lentilleHero === 'net' ? (
+                    {gainHorizon ? (
                         <span
                             className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-mono font-semibold tabular-nums ${
-                                variation.diff >= 0 ? 'gf-delta-up' : 'gf-delta-down'
+                                gainHorizon.diff >= 0 ? 'gf-delta-up' : 'gf-delta-down'
                             }`}
                         >
-                            <span aria-hidden="true">{variation.diff >= 0 ? '↑' : '↓'}</span>
-                            {variation.pct != null && (
-                                <PrivateAmount>{`${variation.diff >= 0 ? '+' : ''}${formatPercent(variation.pct)}`}</PrivateAmount>
+                            <span aria-hidden="true">{gainHorizon.diff >= 0 ? '↑' : '↓'}</span>
+                            {gainHorizon.pct != null && (
+                                <PrivateAmount>{`${gainHorizon.diff >= 0 ? '+' : ''}${formatPercent(gainHorizon.pct)}`}</PrivateAmount>
                             )}
                             <PrivateAmount>
-                                {`(${variation.diff >= 0 ? '+' : ''}${formatCompactCAD(variation.diff)})`}
+                                {`(${gainHorizon.diff >= 0 ? '+' : ''}${formatCompactCAD(gainHorizon.diff)}) ${gainHorizon.libelleBadge ?? horizon}`}
                             </PrivateAmount>
                         </span>
                     ) : (
-                        gainHorizon && (
+                        variation &&
+                        lentilleHero === 'net' && (
                             <span
                                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs sm:text-sm font-mono font-semibold tabular-nums ${
-                                    gainHorizon.diff >= 0 ? 'gf-delta-up' : 'gf-delta-down'
+                                    variation.diff >= 0 ? 'gf-delta-up' : 'gf-delta-down'
                                 }`}
                             >
-                                <span aria-hidden="true">{gainHorizon.diff >= 0 ? '↑' : '↓'}</span>
-                                {gainHorizon.pct != null && (
-                                    <PrivateAmount>{`${gainHorizon.diff >= 0 ? '+' : ''}${formatPercent(gainHorizon.pct)}`}</PrivateAmount>
+                                <span aria-hidden="true">{variation.diff >= 0 ? '↑' : '↓'}</span>
+                                {variation.pct != null && (
+                                    <PrivateAmount>{`${variation.diff >= 0 ? '+' : ''}${formatPercent(variation.pct)}`}</PrivateAmount>
                                 )}
                                 <PrivateAmount>
-                                    {`(${gainHorizon.diff >= 0 ? '+' : ''}${formatCompactCAD(gainHorizon.diff)}) ${horizon}`}
+                                    {`(${variation.diff >= 0 ? '+' : ''}${formatCompactCAD(variation.diff)})`}
                                 </PrivateAmount>
                             </span>
                         )
@@ -546,7 +547,7 @@ export const AccueilHeroTrajectoire: React.FC<AccueilHeroTrajectoireProps> = ({
                                 <PrivateAmount>
                                     {`${resumeFenetre.diff >= 0 ? '+' : ''}${formatCompactCAD(resumeFenetre.diff)}${
                                         resumeFenetre.pct !== null ? ` (${resumeFenetre.diff >= 0 ? '+' : ''}${formatPercent(resumeFenetre.pct)})` : ''
-                                    } sur ${horizon}`}
+                                    } ${resumeFenetre.libelleResume ?? `sur ${horizon}`}`}
                                 </PrivateAmount>
                             </span>
                         </div>
