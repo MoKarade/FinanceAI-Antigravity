@@ -201,7 +201,7 @@ interface AccueilHeroTrajectoireProps {
     liquidites: number;
     realEstateEquity: number;
     variation: { diff: number; pct: number | null } | null;
-    gainHorizon: { diff: number; pct: number | null; libelleBadge?: string; libelleResume?: string } | null;
+    gainHorizon: { diff: number; pct: number | null; libelleBadge?: string } | null;
     horizon: HorizonCle;
     setHorizon: (h: HorizonCle) => void;
     onBasculerHorizonSuivant: () => void;
@@ -216,7 +216,7 @@ interface AccueilHeroTrajectoireProps {
     pointEpingle: PointTrajectoire | null;
     setPointEpingle: React.Dispatch<React.SetStateAction<PointTrajectoire | null>>;
     setPointSurvole: React.Dispatch<React.SetStateAction<PointTrajectoire | null>>;
-    resumeFenetre: { min: number; max: number; diff: number; pct: number | null; libelleBadge?: string; libelleResume?: string } | null;
+    resumeFenetre: { min: number; max: number } | null;
     hasMcSeries: boolean;
     projectionStatus: string;
     hasPastCurveCalibration: boolean;
@@ -542,13 +542,6 @@ export const AccueilHeroTrajectoire: React.FC<AccueilHeroTrajectoireProps> = ({
                                 <strong className="text-ink-100">
                                     <PrivateAmount>{formatCompactCAD(resumeFenetre.max)}</PrivateAmount>
                                 </strong>
-                            </span>
-                            <span className={resumeFenetre.diff >= 0 ? 'text-succes-texte font-semibold' : 'text-erreur-texte font-semibold'}>
-                                <PrivateAmount>
-                                    {`${resumeFenetre.diff >= 0 ? '+' : ''}${formatCompactCAD(resumeFenetre.diff)}${
-                                        resumeFenetre.pct !== null ? ` (${resumeFenetre.diff >= 0 ? '+' : ''}${formatPercent(resumeFenetre.pct)})` : ''
-                                    } ${resumeFenetre.libelleResume ?? `sur ${horizon}`}`}
-                                </PrivateAmount>
                             </span>
                         </div>
                     )
