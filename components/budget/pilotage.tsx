@@ -10,6 +10,21 @@ import { Icon } from '../ui/Icon';
 import { Pill } from '../ui/Pill';
 
 export type TimeView = 'MONTH' | 'QUARTER' | 'YEAR' | 'CUSTOM';
+export type BudgetReferenceMode = 'planned' | 'spending';
+
+const BUDGET_MODE_STORAGE_KEY = 'financeai_budget_mode';
+
+function readStoredBudgetMode(): BudgetReferenceMode {
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(BUDGET_MODE_STORAGE_KEY);
+            if (raw === 'spending' || raw === 'planned') return raw;
+        }
+    } catch {
+        /* localStorage indisponible */
+    }
+    return 'planned';
+}
 
 /** [BUDGET-INCOME-WINDOW-UTC-OFFBYONE] Jour LOCAL `YYYY-MM-DD` (jamais `.toISOString()`). */
 export function toLocalDateStr(d: Date): string {
@@ -32,17 +47,31 @@ export interface BudgetPilotage {
     setCustomStart: (s: string) => void;
     customEnd: string;
     setCustomEnd: (s: string) => void;
+    /** Différencie « Mon budget prévu » ('planned') du « Budget selon dépenses » ('spending'). */
+    budgetMode: BudgetReferenceMode;
+    setBudgetMode: (m: BudgetReferenceMode) => void;
 }
 
 export function useBudgetPilotage(): BudgetPilotage {
     const [timeView, setTimeView] = useState<TimeView>('MONTH');
     const [periodOffset, setPeriodOffset] = useState(0);
     const [personFilter, setPersonFilter] = useState<0 | 1 | null>(null);
+    const [budgetMode, setBudgetModeState] = useState<BudgetReferenceMode>(readStoredBudgetMode);
+    const setBudgetMode = (mode: BudgetReferenceMode) => {
+        setBudgetModeState(mode);
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(BUDGET_MODE_STORAGE_KEY, mode);
+            }
+        } catch {
+            /* localStorage indisponible */
+        }
+    };
     // [BUDGET-INCOME-WINDOW-UTC-OFFBYONE] `toLocalDateStr` : le 1er du mois LOCAL, même sous un
     // fuseau positif (finding code-reviewer #751).
     const [customStart, setCustomStart] = useState(() => toLocalDateStr(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
     const [customEnd, setCustomEnd] = useState(() => toLocalDateStr(new Date()));
-    return { timeView, setTimeView, periodOffset, setPeriodOffset, personFilter, setPersonFilter, customStart, setCustomStart, customEnd, setCustomEnd };
+    return { timeView, setTimeView, periodOffset, setPeriodOffset, personFilter, setPersonFilter, customStart, setCustomStart, customEnd, setCustomEnd, budgetMode, setBudgetMode };
 }
 
 /** Libellé de la période affichée (« sept. 2026 », « T3 2026 », « 2026 »). */

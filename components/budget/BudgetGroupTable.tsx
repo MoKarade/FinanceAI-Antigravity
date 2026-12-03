@@ -8,10 +8,11 @@ import { LineChart, Line, YAxis as LYAxis } from 'recharts';
 import { formatCAD, formatSigned, formatPercent, formatNumber } from '../../utils/format';
 import { MASKED_AMOUNT_LABEL } from '../../utils/privacyAria';
 import { maskedTick } from '../../utils/chartPrivacy';
+import { isSavingsNature } from '../../utils/budget';
 import { ChartDataTable } from '../ui/ChartDataTable';
 import { useFinanceStore } from '../../store/useFinanceStore';
 import { useViewportBelowLg } from '../../hooks/useViewportBelowLg';
-import type { TimeView } from './pilotage';
+import type { BudgetReferenceMode, TimeView } from './pilotage';
 
 
 /**
@@ -70,11 +71,11 @@ const COULEUR_GROUPE: Record<'Besoin' | 'Envie' | 'Epargne', string> = {
     Epargne: 'gf-alloc-reer',
 };
 
-const LIBELLES_PERIODE: Record<TimeView, { cible: string; reel: string }> = {
-    MONTH: { cible: 'Cible / mois', reel: 'Réel ce mois' },
-    QUARTER: { cible: 'Cible / trim.', reel: 'Réel ce trim.' },
-    YEAR: { cible: 'Cible / an', reel: 'Réel cette année' },
-    CUSTOM: { cible: 'Cible / période', reel: 'Réel (période)' },
+const LIBELLES_PERIODE: Record<TimeView, { cible: string; selonDepenses: string; reel: string }> = {
+    MONTH: { cible: 'Cible / mois', selonDepenses: 'Selon dépenses / mois', reel: 'Réel ce mois' },
+    QUARTER: { cible: 'Cible / trim.', selonDepenses: 'Selon dépenses / trim.', reel: 'Réel ce trim.' },
+    YEAR: { cible: 'Cible / an', selonDepenses: 'Selon dépenses / an', reel: 'Réel cette année' },
+    CUSTOM: { cible: 'Cible / période', selonDepenses: 'Selon dépenses / période', reel: 'Réel (période)' },
 };
 
 interface BudgetGroupTableProps {
@@ -103,6 +104,12 @@ interface BudgetGroupTableProps {
     avgMonthlyMap?: Readonly<Record<string, number | null | undefined>>;
     /** Passe un poste manuel en suivi automatique calé sur sa moyenne réelle mensuelle. */
     onSwitchToAuto?: (itemId: string, avgMonthly: number) => void;
+    /** Mode de référence affiché (« Mon budget prévu » vs « Budget selon dépenses »). */
+    budgetMode?: BudgetReferenceMode;
+    /** Montant de comparaison secondaire sur la période (selon dépenses ou mon budget prévu). */
+    secondaryTargetMap?: Readonly<Record<string, number>>;
+    /** Copie le montant « selon dépenses » d'un poste dans « Mon budget prévu ». */
+    onApplyAdaptiveTarget?: (itemId: string, monthlyAmount: number) => void;
 }
 
 
@@ -111,7 +118,7 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
     totalBudgetDisplay, monthProgress, expandedId, onExpandToggle,
     getDisplayTarget, isSolo, splitRatio1, userNames, timeView,
     onUpdateItem, onDeleteItem, onAddItem, onViewTransactions,
-    avgMonthlyMap, onSwitchToAuto,
+    avgMonthlyMap, onSwitchToAuto, budgetMode = 'planned', secondaryTargetMap, onApplyAdaptiveTarget,
 }) => {
     // NB : on ne masque PLUS les groupes vides. Sinon le bouton « + Ajouter »
     // (ci-dessous) disparaissait avec eux → impossible de créer la 1re catégorie
@@ -178,7 +185,26 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                     : nature === 'Besoin'
                         ? 'gf-alloc-celi'
                         : 'gf-alloc-cash');
-        return { item, idx, displayTarget, spent, remaining, isOver, percentSpent, couleurBarre, isExpanded: expandedId === item.id };
+        const secondaryRaw = secondaryTargetMap?.[item.name];
+        const showSecondary =
+            typeof secondaryRaw === 'number'
+            && Number.isFinite(secondaryRaw)
+            && secondaryRaw > 0
+            && !isSavingsNature(item.nature)
+            && Math.abs(secondaryRaw - displayTarget) >= 25
+            && Math.abs(secondaryRaw - displayTarget) / Math.max(1, displayTarget) >= 0.15;
+        return {
+            item,
+            idx,
+            displayTarget,
+            secondaryTarget: showSecondary ? secondaryRaw : null,
+            spent,
+            remaining,
+            isOver,
+            percentSpent,
+            couleurBarre,
+            isExpanded: expandedId === item.id,
+        };
     });
     const basculer = (id: string | undefined, ouvert: boolean) => onExpandToggle(ouvert ? null : (id ?? null));
     const barre = (l: typeof lignes[number], classe: string) => (
@@ -198,6 +224,8 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
             isPrivacyMode={isPrivacyMode} onUpdateItem={onUpdateItem} onDeleteItem={onDeleteItem} onViewTransactions={onViewTransactions}
             monthlyAvg={avgMonthlyMap?.[l.item.name] ?? null}
             onSwitchToAuto={onSwitchToAuto}
+            budgetMode={budgetMode}
+            onApplyAdaptiveTarget={onApplyAdaptiveTarget}
         />
     );
 
@@ -235,10 +263,16 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                             >
                                 <span className="w-full flex items-center justify-between gap-3">
                                     <span className="text-body font-semibold text-ink-50 truncate">{l.item.name}</span>
-                                    <span className="font-mono text-meta text-ink-100 shrink-0">
+                                    <span className="font-mono text-meta text-ink-100 shrink-0 text-right">
                                         <PrivateAmount className={l.isOver ? 'text-danger-400' : ''}>{formatCAD(l.spent)}</PrivateAmount>
                                         {' / '}
                                         <PrivateAmount>{formatCAD(l.displayTarget)}</PrivateAmount>
+                                        {l.secondaryTarget !== null && (
+                                            <span className="block text-[10px] text-ink-400 font-normal">
+                                                {budgetMode === 'spending' ? 'Mon plan ' : 'Selon dép. '}
+                                                <PrivateAmount>{formatCAD(l.secondaryTarget)}</PrivateAmount>
+                                            </span>
+                                        )}
                                     </span>
                                 </span>
                                 {barre(l, 'w-full')}
@@ -257,7 +291,7 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                     <thead>
                         <tr className="text-[11px] font-semibold tracking-[0.06em] uppercase text-ink-400 border-t border-bordure bg-surface-douce/60">
                             <th scope="col" className="px-5 h-10 font-semibold">Poste</th>
-                            <th scope="col" className="px-3 font-semibold text-right">{libelles.cible}</th>
+                            <th scope="col" className="px-3 font-semibold text-right">{budgetMode === 'spending' ? libelles.selonDepenses : libelles.cible}</th>
                             <th scope="col" className="px-3 font-semibold text-right">{libelles.reel}</th>
                             <th scope="col" className="px-5 font-semibold text-right">Reste</th>
                         </tr>
@@ -284,7 +318,15 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                                         </button>
                                         {barre(l, 'mt-2 max-w-[285px]')}
                                     </th>
-                                    <td className="px-3 text-right"><PrivateAmount className="font-mono text-ink-50">{formatCAD(l.displayTarget)}</PrivateAmount></td>
+                                    <td className="px-3 text-right">
+                                        <PrivateAmount className="font-mono text-ink-50">{formatCAD(l.displayTarget)}</PrivateAmount>
+                                        {l.secondaryTarget !== null && (
+                                            <div className="text-[11px] font-mono text-ink-400">
+                                                {budgetMode === 'spending' ? 'Mon plan ' : 'Selon dép. '}
+                                                <PrivateAmount>{formatCAD(l.secondaryTarget)}</PrivateAmount>
+                                            </div>
+                                        )}
+                                    </td>
                                     <td className="px-3 text-right"><PrivateAmount className={`font-mono ${l.isOver ? 'text-danger-400' : 'text-ink-50'}`}>{formatCAD(l.spent)}</PrivateAmount></td>
                                     <td className="px-5 text-right">{reste(l)}</td>
                                 </tr>
@@ -318,12 +360,14 @@ interface EditeurPosteProps {
     onViewTransactions?: BudgetGroupTableProps['onViewTransactions'];
     monthlyAvg?: number | null;
     onSwitchToAuto?: (itemId: string, avgMonthly: number) => void;
+    budgetMode?: BudgetReferenceMode;
+    onApplyAdaptiveTarget?: (itemId: string, monthlyAmount: number) => void;
 }
 
 /** Édition d'un poste (déplié) : nom, montant de base, fréquence, attribution, répartition, historique. */
 const EditeurPoste: React.FC<EditeurPosteProps> = ({
-    l, totalBudgetDisplay, trend, mensuel, isSolo, splitRatio1, userNames, isPrivacyMode,
-    onUpdateItem, onDeleteItem, onViewTransactions, monthlyAvg, onSwitchToAuto,
+    l, nature, totalBudgetDisplay, trend, mensuel, isSolo, splitRatio1, userNames, isPrivacyMode,
+    onUpdateItem, onDeleteItem, onViewTransactions, monthlyAvg, onSwitchToAuto, budgetMode = 'planned', onApplyAdaptiveTarget,
 }) => {
     const { item, idx, displayTarget, isOver } = l;
     const percentageOfBudget = totalBudgetDisplay > 0 ? (displayTarget / totalBudgetDisplay) * 100 : 0;
@@ -347,6 +391,21 @@ const EditeurPoste: React.FC<EditeurPosteProps> = ({
 
     return (
         <div className="flex flex-col gap-4 rounded-xl border border-bordure bg-fond/80 p-4">
+            {budgetMode === 'spending' && !isSavingsNature(nature) && typeof monthlyAvg === 'number' && Number.isFinite(monthlyAvg) && monthlyAvg > 0 && item.id && onApplyAdaptiveTarget && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bordure-champ bg-surface-douce px-3 py-2 text-meta">
+                    <span className="text-ink-200">
+                        Rythme adaptatif selon tes dépenses :{' '}
+                        <PrivateAmount className="font-mono font-semibold text-ink-50">{formatCAD(Math.round(monthlyAvg))}</PrivateAmount>/mois
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => onApplyAdaptiveTarget(item.id!, Math.round(monthlyAvg))}
+                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-fond hover:bg-surface text-tiny font-semibold text-ink-100 focus-ring whitespace-nowrap"
+                    >
+                        Copier dans mon budget prévu
+                    </button>
+                </div>
+            )}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <label className="flex flex-col gap-1 col-span-2 lg:col-span-1">
                     <span className={etiquette}>Nom du poste</span>
@@ -392,6 +451,14 @@ const EditeurPoste: React.FC<EditeurPosteProps> = ({
                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-tiny font-medium border border-bordure bg-surface text-ink-200">
                         {item.autoTarget ? 'Cible auto (moyenne)' : 'Cible manuelle'}
                     </span>
+                    {typeof monthlyAvg === 'number' && Number.isFinite(monthlyAvg) && monthlyAvg > 0 && !isSavingsNature(nature) && (
+                        <span>
+                            Rythme dépenses :{' '}
+                            <span className="font-mono text-ink-100">
+                                <PrivateAmount>{formatCAD(Math.round(monthlyAvg))}</PrivateAmount>/m
+                            </span>
+                        </span>
+                    )}
                     <span>Part du budget <span className="font-mono text-ink-100"><PrivateAmount>{formatNumber(percentageOfBudget, { decimals: 1 })} %</PrivateAmount></span></span>
                     <span className="font-mono">
                         {parts.map((p, i) => (

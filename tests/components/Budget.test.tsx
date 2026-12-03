@@ -686,4 +686,42 @@ describe('Budget — refonte UI (Phase C3)', () => {
         const reel = (tile.querySelector('[data-kpi-reel]') as HTMLElement).textContent?.replace(/[^\d]/g, '');
         expect(reel).toBe('200'); // uniquement Restaurants (t2 et t3 ignorés)
     });
+
+    it('différencie « Mon budget prévu » et « Selon mes dépenses », et copie le rythme réel en 1 clic', () => {
+        localStorage.removeItem('financeai_budget_mode');
+        const setBudgetItems = vi.fn();
+        const now = new Date();
+        const ymOffset = (delta: number) => {
+            const d = new Date(now.getFullYear(), now.getMonth() + delta, 10);
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-10`;
+        };
+        const txs: Transaction[] = [
+            { id: 's1', date: ymOffset(-2), payee: 'IGA', amount: -600, category: 'Épicerie', isTransfer: false } as unknown as Transaction,
+            { id: 's2', date: ymOffset(-1), payee: 'IGA', amount: -620, category: 'Épicerie', isTransfer: false } as unknown as Transaction,
+        ];
+        const items: BudgetCategory[] = [
+            { id: 'ep1', name: 'Épicerie', target: 400, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: false },
+            { id: 'cel1', name: 'CELI', target: 500, frequency: 'Monthly', type: 'Commun', nature: 'Epargne', autoTarget: false },
+        ];
+        render(<Budget {...baseProps} transactions={txs} budgetItems={items} setBudgetItems={setBudgetItems} />);
+
+        // Mode par défaut : Mon budget prévu (en-tête Cible / mois + bouton Optimiser avec l'IA)
+        expect(screen.getByRole('radio', { name: 'Mon budget prévu' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getAllByText('Cible / mois').length).toBeGreaterThan(0);
+        expect(screen.getByRole('button', { name: /Optimiser avec l'IA/i })).toBeInTheDocument();
+
+        // Bascule vers « Selon mes dépenses »
+        fireEvent.click(screen.getByRole('radio', { name: 'Selon mes dépenses' }));
+        expect(screen.getByRole('radio', { name: 'Selon mes dépenses' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getAllByText('Selon dépenses / mois').length).toBeGreaterThan(0);
+
+        // Copier dans mon budget prévu met à jour Épicerie avec le rythme des dépenses sans écraser CELI
+        fireEvent.click(screen.getByRole('button', { name: /Copier dans mon budget prévu/i }));
+        expect(setBudgetItems).toHaveBeenCalled();
+        const lastCall = setBudgetItems.mock.calls[setBudgetItems.mock.calls.length - 1][0] as BudgetCategory[];
+        const epicerie = lastCall.find((i) => i.id === 'ep1');
+        expect(epicerie?.target).toBeGreaterThan(400);
+        expect(lastCall.find((i) => i.id === 'cel1')?.target).toBe(500);
+        localStorage.removeItem('financeai_budget_mode');
+    });
 });

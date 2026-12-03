@@ -13,9 +13,11 @@ import { Icon } from './ui/Icon';
 import { formatCAD, formatSigned, formatNumber } from '../utils/format';
 import { computeBudgetParity, matchTransactionToCategory, computeActualByOwner, isSavingsNature, type OrphanCategory } from '../utils/budget';
 import { buildMonthlyLedger, computeMonthlyActualAverages, computeIncomeBreakdown, computeAvgByItem, computeCurrentMonthlyPaceByCategory, historicalMonthlyAverage } from '../utils/budgetSync';
-import { computeBudgetSyncPatch, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome, autoUpgradeUncategorizedExpenses, findUnclassifiedExpenses, reclassifyExpensesAsCategory } from '../services/budgetAutoSync';
+import { computeBudgetSyncPatch, findDriftedManualItems, realignItemsToRealAverage, applySpendingBudgetToPlanned, findUnclassifiedPositiveDeposits, reclassifyDepositsAsIncome, autoUpgradeUncategorizedExpenses, findUnclassifiedExpenses, reclassifyExpensesAsCategory } from '../services/budgetAutoSync';
 import { computeMonthlyBudgetForecast } from '../services/budgetForecast';
 import { BudgetForecastCard } from './budget/BudgetForecastCard';
+import { BudgetOptimizeModal } from './budget/BudgetOptimizeModal';
+import { Pill } from './ui/Pill';
 import { useTodayIsoLocal } from '../hooks/useSimulationParams';
 import { isTransferOrVirement, isCategoryHorsComparaison } from '../utils/spendRules';
 import { DualKPIStat } from './budget/DualKPIStat';
@@ -44,6 +46,7 @@ interface BudgetProps {
 // main était retiré en quelques clics de navigation (finding panel silent-failure 2026-07-15).
 let _budgetFullSyncDoneThisLoad = false;
 const EMPTY_SUBS: RecurringItem[] = [];
+const EMPTY_DISMISSED: string[] = [];
 const EMPTY_RULES: CategorizationRule[] = [];
 
 // [BUDGET-INCOME-WINDOW-UTC-OFFBYONE] Date locale → chaîne `YYYY-MM-DD` SANS passer par
@@ -108,11 +111,15 @@ function estimateGrossAnnualFromNet(targetNetAnnual: number, year: number): numb
     return (lo + hi) / 2;
 }
 
-export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItems: rawBudgetItems, setBudgetItems, pilotage }) => {
+export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItems: rawBudgetItems, setBudgetItems, apiKey, pilotage }) => {
     const pilotageInterne = useBudgetPilotage();
     const p = pilotage ?? pilotageInterne;
-    const { timeView, periodOffset, customStart, customEnd, personFilter } = p;
+    const { timeView, periodOffset, customStart, customEnd, personFilter, budgetMode, setBudgetMode } = p;
     const setPersonFilter = p.setPersonFilter;
+    const storeGeminiKey = useFinanceStore(s => s.apiKeys?.gemini) ?? '';
+    const effectiveApiKey = apiKey || storeGeminiKey;
+    const subscriptions = useFinanceStore(s => s.subscriptions) ?? EMPTY_SUBS;
+    const dismissedSubscriptions = useFinanceStore(s => s.dismissedSubscriptions) ?? EMPTY_DISMISSED;
     const todayIso = useTodayIsoLocal();
     const now = useMemo(() => parseLocalDateStr(todayIso), [todayIso]);
     const budgetItems = useMemo(
@@ -124,6 +131,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     );
     const [expandedId, setExpandedId] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null); // Pour le modal
+    const [showOptimizeModal, setShowOptimizeModal] = useState(false);
 
     // [BUDGET-RENAME-ECRIT-A-CHAQUE-FRAPPE] La propagation du renommage aux transactions (plus bas,
     // `handleUpdateItem`) est DÉBOUNCÉE. Deux findings du panel (code-reviewer + silent-failure-hunter,
@@ -181,6 +189,8 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         const patch = computeBudgetSyncPatch(transactions, rawBudgetItems, {
             allowRemoval: removalAllowed,
             refDate: now,
+            subscriptions,
+            dismissedSubscriptions,
         });
         if (!patch.changed) {
             if (transactions.length > 0) _budgetFullSyncDoneThisLoad = true;
@@ -407,8 +417,18 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     );
 
     const currentPaceByItem = useMemo(
-        () => computeCurrentMonthlyPaceByCategory(transactions, budgetItems.map((i) => i.name), now),
-        [transactions, budgetItems, now],
+        () => computeCurrentMonthlyPaceByCategory(
+            transactions,
+            budgetItems.map((i) => i.name),
+            now,
+            { subscriptions, dismissedSubscriptions },
+        ),
+        [transactions, budgetItems, now, subscriptions, dismissedSubscriptions],
+    );
+
+    const driftedItems = useMemo(
+        () => findDriftedManualItems(budgetItems, currentPaceByItem, 0.15, 25),
+        [budgetItems, currentPaceByItem],
     );
 
     const forecastBaselineByItem = useMemo(() => {
@@ -460,7 +480,6 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     }, [transactions, timeView, customStart, customEnd, periodOffset]);
     const totalActualIncomeDisplay = incomeBreakdown.total;
     const declaredNetDisplay = usersIncome.reduce((s, u) => s + (u.netSalary || 0), 0) * getMultiplier();
-    const subscriptions = useFinanceStore(s => s.subscriptions) ?? EMPTY_SUBS;
 
     const monthlyForecast = useMemo(
         () => computeMonthlyBudgetForecast({
@@ -782,9 +801,12 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     // Elle porte donc le nom et le dépassement séparément ; chaque consommateur compose le sien.
     const alerts = useMemo(() => {
         const list: Array<{ poste: string; depassement: number }> = [];
+        const mult = getMultiplier();
         budgetItems.forEach(item => {
             const spent = actualsMap[item.name] || 0;
-            const target = getDisplayTarget(item);
+            const target = budgetMode === 'spending' && !isSavingsNature(item.nature) && (currentPaceByItem[item.name] ?? 0) > 0
+                ? (currentPaceByItem[item.name] ?? 0) * mult
+                : getDisplayTarget(item);
             // Alerte seulement au-delà de 10% de dépassement (tolérance anti-bruit
             // pour les petits écarts normaux).
             if (target > 0 && spent > target * 1.1) {
@@ -792,9 +814,9 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             }
         });
         return list;
-    // getDisplayTarget est recréé à chaque render ; ses vraies deps sont déjà dans la liste.
+    // getDisplayTarget et getMultiplier sont recréés à chaque render ; leurs vraies deps sont déjà dans la liste.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [budgetItems, actualsMap, timeView, customStart, customEnd]);
+    }, [budgetItems, actualsMap, timeView, customStart, customEnd, budgetMode, currentPaceByItem]);
 
     const setAppState = useFinanceStore(s => s.setAppState);
 
@@ -922,6 +944,40 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
     const getDisplayTargetForView = (item: BudgetCategory): number =>
         getDisplayTarget(item) * scaleForItem(item);
 
+    const spendingDisplayTargetForView = (item: BudgetCategory): number => {
+        if (isSavingsNature(item.nature)) return getDisplayTargetForView(item);
+        const pace = currentPaceByItem[item.name];
+        const monthlyBase = typeof pace === 'number' && Number.isFinite(pace) && pace > 0
+            ? pace
+            : getBaseMonthlyTarget(item);
+        return monthlyBase * getMultiplier() * scaleForItem(item);
+    };
+
+    const activeDisplayTargetForView = (item: BudgetCategory): number =>
+        budgetMode === 'spending' ? spendingDisplayTargetForView(item) : getDisplayTargetForView(item);
+
+    const secondaryTargetMap = useMemo(() => {
+        const map: Record<string, number> = {};
+        for (const item of budgetItems) {
+            map[item.name] = budgetMode === 'spending'
+                ? getDisplayTargetForView(item)
+                : spendingDisplayTargetForView(item);
+        }
+        return map;
+    // scaleForItem/getDisplayTarget/getMultiplier dépendent des dépendances listées.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [budgetItems, budgetMode, currentPaceByItem, timeView, customStart, customEnd, isPersonFiltered, personRatio, activePersonType]);
+
+    const effectiveBudgetItemsForChart = useMemo(() => {
+        if (budgetMode === 'planned') return budgetItems;
+        return budgetItems.map((item) => {
+            if (isSavingsNature(item.nature)) return item;
+            const pace = currentPaceByItem[item.name];
+            if (typeof pace !== 'number' || !Number.isFinite(pace) || pace <= 0) return item;
+            return { ...item, target: pace, frequency: 'Monthly' as const };
+        });
+    }, [budgetItems, budgetMode, currentPaceByItem]);
+
     const actualsMapForView = useMemo(() => {
         if (!isPersonFiltered) return actualsMap;
         const scaled: Record<string, number> = {};
@@ -952,6 +1008,56 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
         );
         setBudgetItems(next);
         showToast('Poste passé en suivi automatique selon ta moyenne réelle.', 'success');
+    };
+
+    const handleApplyAdaptiveTarget = (itemId: string, monthlyAmount: number) => {
+        const next = budgetItems.map((b) =>
+            b.id === itemId
+                ? { ...b, target: Math.max(0, Math.round(monthlyAmount)), frequency: 'Monthly' as const, autoTarget: false }
+                : b,
+        );
+        setBudgetItems(next);
+        showToast('Montant copié dans « Mon budget prévu ».', 'success');
+    };
+
+    const handleRealignDrifted = () => {
+        if (driftedItems.length === 0) return;
+        const next = realignItemsToRealAverage(budgetItems, driftedItems);
+        setBudgetItems(next);
+        /* NOMBRE-NON-MONETAIRE : nombre de postes réalignés */
+        showToast(`${driftedItems.length} poste(s) adapté(s) à tes dépenses actuelles.`, 'success');
+    };
+
+    const handleCopySpendingToPlanned = () => {
+        const res = applySpendingBudgetToPlanned(budgetItems, currentPaceByItem);
+        if (res.updatedCount === 0) {
+            showToast('Ton budget prévu correspond déjà à tes dépenses actuelles.', 'info');
+            return;
+        }
+        setBudgetItems(res.items);
+        setBudgetMode('planned');
+        /* NOMBRE-NON-MONETAIRE : nombre de postes copiés dans Mon budget prévu */
+        showToast(`${res.updatedCount} poste(s) copiés dans « Mon budget prévu ».`, 'success');
+    };
+
+    const handleApplyAiOptimizations = (updates: Array<{ id: string; monthlyTarget: number }>) => {
+        if (updates.length === 0) return;
+        const byKey = new Map(updates.map((u) => [u.id, u.monthlyTarget]));
+        const next = budgetItems.map((b) => {
+            const key = b.id ?? b.name;
+            const proposed = byKey.get(key);
+            if (proposed === undefined) return b;
+            return {
+                ...b,
+                target: Math.max(0, Math.round(proposed)),
+                frequency: 'Monthly' as const,
+                autoTarget: false,
+            };
+        });
+        setBudgetItems(next);
+        setBudgetMode('planned');
+        /* NOMBRE-NON-MONETAIRE : nombre de postes optimisés par l'IA */
+        showToast(`${updates.length} poste(s) optimisés appliqués à « Mon budget prévu ».`, 'success');
     };
 
     const handleQuickAddOrphan = (categoryName: string) => {
@@ -1056,6 +1162,20 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                 }
                 confirmLabel="Supprimer"
             />
+            <BudgetOptimizeModal
+                isOpen={showOptimizeModal}
+                onClose={() => setShowOptimizeModal(false)}
+                apiKey={effectiveApiKey}
+                monthlyNetIncome={
+                    fiscalBreakdown.netDisplay > 0
+                        ? Math.round(fiscalBreakdown.netDisplay / Math.max(0.01, getMultiplier()))
+                        : (realMonthlyIncome > 0 ? Math.round(realMonthlyIncome) : null)
+                }
+                budgetItems={budgetItems}
+                spendingPaceByName={currentPaceByItem}
+                currentSpentByName={actualsMap}
+                onApplyProposals={handleApplyAiOptimizations}
+            />
             {/* [PH2-c-2] — signal inter-onglets : dernier recalcul de projection échoué. */}
             <ProjectionStaleBanner />
             {!pilotage && (
@@ -1071,6 +1191,58 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             {/* [UX-STATEMENT-REMINDER] rappel proactif « relevé du mois manquant » (le filet d'import
                 mensuel qui a manqué quand la fuite persona est restée invisible des semaines). */}
             <StatementReminder />
+
+            {/* Distinction explicite : « Mon budget prévu » (cibles modifiables / IA) vs « Budget selon dépenses » (adaptatif) */}
+            <div className="gf-terminal-card px-3.5 py-2.5 sm:px-4 flex flex-wrap items-center justify-between gap-2.5 bg-surface border border-bordure">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                    <Pill
+                        aria-label="Mode de budget"
+                        value={budgetMode}
+                        onChange={(v) => setBudgetMode(v as 'planned' | 'spending')}
+                        options={[
+                            { value: 'planned', label: 'Mon budget prévu' },
+                            { value: 'spending', label: 'Selon mes dépenses' },
+                        ]}
+                    />
+                    <span className="text-tiny sm:text-meta text-ink-300">
+                        {budgetMode === 'planned'
+                            ? 'Tes cibles personnelles, ajustables ou optimisées par IA.'
+                            : 'Cibles adaptées au rythme réel de tes dépenses et charges fixes.'}
+                    </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {budgetMode === 'planned' ? (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => setShowOptimizeModal(true)}
+                                className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent hover:bg-accent-fonce text-sur-accent text-meta font-semibold gf-btn-spring focus-ring cursor-pointer"
+                            >
+                                <Icon name="sparkles" size={15} aria-hidden="true" />
+                                Optimiser avec l&apos;IA
+                            </button>
+                            {driftedItems.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={handleRealignDrifted}
+                                    className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-bordure-champ bg-surface-douce hover:bg-fond text-ink-100 text-meta font-semibold gf-btn-spring focus-ring cursor-pointer"
+                                >
+                                    {/* NOMBRE-NON-MONETAIRE : nombre de postes à aligner */}
+                                    Adapter aux dépenses ({driftedItems.length})
+                                </button>
+                            )}
+                        </>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={handleCopySpendingToPlanned}
+                            className="touch-target min-h-11 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-bordure-champ bg-surface-douce hover:bg-fond text-ink-50 text-meta font-semibold gf-btn-spring focus-ring cursor-pointer"
+                        >
+                            Copier dans mon budget prévu
+                        </button>
+                    )}
+                </div>
+            </div>
 
             {/* [BUDGET-PAST-AVG] Tuiles dédupliquées (« Budget » et « Dépenses » affichaient les MÊMES
                 chiffres — demande Marc). Le « prévu » des dépenses = MOYENNE DE TOUT LE PASSÉ (mois
@@ -1146,8 +1318,9 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
             {/* Graphique Recharts Dépenses mensuelles vs Budget cible (santé budgétaire) */}
             <MonthlySpendingVsBudgetChart
                 transactions={transactions}
-                budgetItems={budgetItems}
+                budgetItems={effectiveBudgetItemsForChart}
                 isPrivacyMode={isPrivacyMode}
+                referenceLabel={budgetMode === 'spending' ? 'Budget selon dépenses' : 'Mon budget prévu'}
                 compact
             />
 
@@ -1199,7 +1372,7 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                             monthProgress={monthProgress}
                             expandedId={expandedId}
                             onExpandToggle={setExpandedId}
-                            getDisplayTarget={getDisplayTargetForView}
+                            getDisplayTarget={activeDisplayTargetForView}
                             isSolo={coupleAnalysis.isSolo}
                             splitRatio1={coupleAnalysis.splitRatio1}
                             userNames={[config.users[0].name, config.users[1]?.name ?? '']}
@@ -1209,6 +1382,9 @@ export const Budget: React.FC<BudgetProps> = ({ transactions, config, budgetItem
                             onAddItem={handleAddItem}
                             avgMonthlyMap={currentPaceByItem}
                             onSwitchToAuto={handleSwitchItemToAuto}
+                            budgetMode={budgetMode}
+                            secondaryTargetMap={secondaryTargetMap}
+                            onApplyAdaptiveTarget={handleApplyAdaptiveTarget}
                             // [REFONTE-NAV-L5] Cross-link poste → Transactions filtrées sur la catégorie.
                             onViewTransactions={(name) => navigateWithFocus(TabEnum.TRANSACTIONS, `category:${name}`)}
                         />

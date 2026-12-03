@@ -9,10 +9,11 @@
 //     mensuels sur tout l'historique (mois courant partiel EXCLU).
 //   - buildMonthlyLedger : grand livre mensuel (réel REVENUS + DÉPENSES + solde par mois).
 
-import type { BudgetCategory, Transaction } from '../types';
+import type { BudgetCategory, RecurringItem, Transaction } from '../types';
 import { matchTransactionToCategory, matchCategoryToName } from './budget';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from '../services/import/categoryRules';
-import { detectRecurringBills } from '../services/recurringBills';
+import { detectRecurringBills, recurringBillKey } from '../services/recurringBills';
+import { subscriptionKey } from './subscriptions';
 // Règles de dépense PARTAGÉES (module neutre : évite le cycle budgetSync ↔ budget).
 import {
     isSpend,
@@ -133,6 +134,11 @@ export const fullHistoryMonths = (transactions: Transaction[], ref: Date = new D
     return out;
 };
 
+export interface AdaptivePaceOptions {
+    subscriptions?: readonly RecurringItem[];
+    dismissedSubscriptions?: readonly string[];
+}
+
 function estimateCurrentMonthlyPace(
     byMonth: ReadonlyMap<string, number>,
     months: readonly string[],
@@ -146,6 +152,8 @@ function estimateCurrentMonthlyPace(
         allTimeTotal += byMonth.get(m) ?? 0;
     }
     const allTimeAvg = Math.max(0, allTimeTotal / months.length);
+    let basePace = Math.max(0, Math.round(allTimeAvg));
+    let recentActive = 0;
 
     if (months.length >= 2) {
         const recent3 = months.slice(-3);
@@ -153,7 +161,7 @@ function estimateCurrentMonthlyPace(
         const prev1 = recentVals[recentVals.length - 1] ?? 0;
         const prev2 = recentVals.length >= 2 ? recentVals[recentVals.length - 2] : 0;
         const prev3 = recentVals.length >= 3 ? recentVals[recentVals.length - 3] : 0;
-        const recentActive = recentVals.filter((v) => v > 0).length;
+        recentActive = recentVals.filter((v) => v > 0).length;
 
         // Palier récent confirmé sur les 2 derniers mois pleins (même si prev3 > 0 mais plus bas)
         const twoMonthAvg = (prev1 + prev2) / 2;
@@ -164,46 +172,102 @@ function estimateCurrentMonthlyPace(
             && Math.abs(prev1 - prev2) / Math.max(prev1, prev2) <= 0.25
             && (prev3 === 0 || (twoMonthAvg > 0 && Math.abs(prev3 - twoMonthAvg) / twoMonthAvg > 0.35))
         ) {
-            return Math.max(0, Math.round(twoMonthAvg));
-        }
-        // Nouveau palier démarré le mois dernier et confirmé ce mois-ci
-        if (
+            basePace = Math.max(0, Math.round(twoMonthAvg));
+        } else if (
+            // Nouveau palier démarré le mois dernier et confirmé ce mois-ci
             prev1 > 0
             && curVal > 0
             && Math.abs(curVal - prev1) / Math.max(curVal, prev1) <= 0.25
             && (prev2 === 0 || Math.abs(prev2 - prev1) / prev1 > 0.35)
         ) {
-            return Math.max(0, Math.round((prev1 + curVal) / 2));
+            basePace = Math.max(0, Math.round((prev1 + curVal) / 2));
+        } else if (months.length >= 4 && recentActive === 3) {
+            // Régime régulier : amortit les pics isolés via la médiane 6 mois, sinon pondère vers la récence
+            const recent6Active = months
+                .slice(-6)
+                .map((m) => Math.max(0, byMonth.get(m) ?? 0))
+                .filter((v) => v > 0);
+            const sorted = [...recent6Active].sort((a, b) => a - b);
+            const mid = Math.floor(sorted.length / 2);
+            const median = sorted.length === 0
+                ? 0
+                : sorted.length % 2 === 1
+                    ? sorted[mid]
+                    : (sorted[mid - 1] + sorted[mid]) / 2;
+            if (recent6Active.length >= 4 && median > 0 && Math.max(prev1, prev2, prev3) > median * 2.2) {
+                basePace = Math.max(0, Math.round(median));
+            } else {
+                basePace = Math.max(0, Math.round(prev3 * 0.25 + prev2 * 0.35 + prev1 * 0.4));
+            }
+        } else if (allTimeTotal <= 0 && curVal > 0) {
+            // Dépense apparue uniquement ce mois-ci
+            basePace = Math.round(curVal);
         }
-        // Régime stable : actif les 3 derniers mois pleins
-        if (months.length >= 4 && recentActive === 3) {
-            return Math.max(0, Math.round((prev3 + prev2 + prev1) / 3));
-        }
+    } else if (allTimeTotal <= 0 && curVal > 0) {
+        basePace = Math.round(curVal);
     }
 
-    // Dépense apparue uniquement ce mois-ci
-    if (allTimeTotal <= 0 && curVal > 0) {
-        return Math.round(curVal);
+    // Adaptation douce à la hausse quand le mois courant dépasse nettement (> 15 %) le rythme établi
+    if (recentActive >= 2 && basePace > 0 && curVal > basePace * 1.15) {
+        return Math.max(basePace, Math.round(basePace * 0.65 + curVal * 0.35));
     }
 
-    return Math.max(0, Math.round(allTimeAvg));
+    return basePace;
 }
 
 function activeBillMonthlyFloor(
     transactions: readonly Transaction[],
     ref: Date,
     matcher: (billCategory: string) => string | undefined,
+    options?: AdaptivePaceOptions,
 ): Map<string, number> {
     const out = new Map<string, number>();
-    if (!transactions || transactions.length === 0) return out;
-    const bills = detectRecurringBills(transactions, ref);
-    for (const b of bills) {
-        if (b.cadence !== 'weekly' && b.cadence !== 'biweekly' && b.cadence !== 'monthly') continue;
-        const target = matcher(b.category);
-        if (!target) continue;
-        const monthlyEq = Number.isFinite(b.yearlyCost) ? b.yearlyCost / 12 : 0;
-        if (monthlyEq > 0) out.set(target, (out.get(target) ?? 0) + monthlyEq);
+    const dismissed = new Set(
+        (options?.dismissedSubscriptions ?? [])
+            .map((k) => k.trim().toLowerCase())
+            .filter(Boolean),
+    );
+    const countedKeys = new Set<string>();
+
+    if (transactions && transactions.length > 0) {
+        const bills = detectRecurringBills(transactions, ref);
+        for (const b of bills) {
+            const rk = recurringBillKey(b).trim().toLowerCase();
+            const sk = subscriptionKey(b).trim().toLowerCase();
+            if ((rk && dismissed.has(rk)) || (sk && dismissed.has(sk))) continue;
+            if (b.cadence !== 'weekly' && b.cadence !== 'biweekly' && b.cadence !== 'monthly') continue;
+            const target = matcher(b.category);
+            if (!target) continue;
+            const monthlyEq = Number.isFinite(b.yearlyCost) ? b.yearlyCost / 12 : 0;
+            if (monthlyEq > 0) {
+                out.set(target, (out.get(target) ?? 0) + monthlyEq);
+                if (rk) countedKeys.add(rk);
+                if (sk) countedKeys.add(sk);
+            }
+        }
     }
+
+    for (const s of options?.subscriptions ?? []) {
+        const rk = recurringBillKey(s).trim().toLowerCase();
+        const sk = subscriptionKey(s).trim().toLowerCase();
+        if ((rk && dismissed.has(rk)) || (sk && dismissed.has(sk))) continue;
+        if ((rk && countedKeys.has(rk)) || (sk && countedKeys.has(sk))) continue;
+        const target = matcher(s.category);
+        if (!target) continue;
+        const monthlyFromYearly = typeof s.yearlyCost === 'number' && Number.isFinite(s.yearlyCost) && s.yearlyCost > 0
+            ? s.yearlyCost / 12
+            : 0;
+        const monthlyFallback = typeof s.averageAmount === 'number' && Number.isFinite(s.averageAmount) && s.averageAmount > 0
+            ? s.averageAmount
+            : 0;
+        const monthlyEq = monthlyFromYearly > 0 ? monthlyFromYearly : monthlyFallback;
+        if (monthlyEq > 0) {
+            out.set(target, (out.get(target) ?? 0) + monthlyEq);
+            if (rk) countedKeys.add(rk);
+            if (sk) countedKeys.add(sk);
+        }
+    }
+
     return out;
 }
 
@@ -216,6 +280,7 @@ export const historicalMonthlyAverage = (
     category: string,
     ref: Date = new Date(),
     _includeTransfers = false,
+    options?: AdaptivePaceOptions,
 ): number => {
     const months = fullHistoryMonths(transactions, ref);
     const inWindow = new Set(months);
@@ -231,7 +296,12 @@ export const historicalMonthlyAverage = (
         }
     }
     const pace = estimateCurrentMonthlyPace(byMonth, months, current);
-    const floor = activeBillMonthlyFloor(transactions, ref, (c) => (matchCategoryToName(c, [category]) ? category : undefined)).get(category) ?? 0;
+    const floor = activeBillMonthlyFloor(
+        transactions,
+        ref,
+        (c) => (matchCategoryToName(c, [category]) ? category : undefined),
+        options,
+    ).get(category) ?? 0;
     return Math.max(pace, Math.round(floor));
 };
 
@@ -243,6 +313,7 @@ export function computeCurrentMonthlyPaceByCategory(
     transactions: readonly Transaction[],
     categoryNames: readonly string[],
     ref: Date = new Date(),
+    options?: AdaptivePaceOptions,
 ): Record<string, number> {
     const out: Record<string, number> = {};
     if (categoryNames.length === 0) return out;
@@ -266,7 +337,12 @@ export function computeCurrentMonthlyPaceByCategory(
         perMonth.set(m, (perMonth.get(m) ?? 0) + spendAmountOf(t));
     }
 
-    const floors = activeBillMonthlyFloor(transactions, ref, (rawCat) => matchCategoryToName(rawCat, categoryNames));
+    const floors = activeBillMonthlyFloor(
+        transactions,
+        ref,
+        (rawCat) => matchCategoryToName(rawCat, categoryNames),
+        options,
+    );
     for (const name of categoryNames) {
         const pace = estimateCurrentMonthlyPace(byCat.get(name)!, months, current);
         const floor = floors.get(name) ?? 0;
@@ -360,6 +436,7 @@ export function syncBudgetWithTransactionCategories(
     budgetItems: BudgetCategory[],
     ref: Date = new Date(),
     _includeTransfers = false,
+    options?: AdaptivePaceOptions,
 ): BudgetSyncResult {
     if (!transactions || transactions.length === 0) {
         return { items: budgetItems, added: [], removed: [], renamed: [], refreshedCount: 0, changed: false };
@@ -382,7 +459,7 @@ export function syncBudgetWithTransactionCategories(
         .filter(item => observed.has(item.name))
         .map(item => {
             if (item.autoTarget !== true && item.target !== 0) return item;
-            const target = historicalMonthlyAverage(transactions, item.name, ref, false);
+            const target = historicalMonthlyAverage(transactions, item.name, ref, false, options);
             if (target === item.target) return item;
             refreshedCount++;
             return { ...item, target };
@@ -415,7 +492,7 @@ export function syncBudgetWithTransactionCategories(
             // Réglages préservés, nom canonique ; une cible AUTO est recalculée SOUS LE NOUVEAU
             // nom dès cette passe (finding panel : sinon elle garde une passe de retard).
             const renamedItem = carrier.autoTarget === true
-                ? { ...carrier, name: cat, target: historicalMonthlyAverage(transactions, cat, ref, false) }
+                ? { ...carrier, name: cat, target: historicalMonthlyAverage(transactions, cat, ref, false, options) }
                 : { ...carrier, name: cat };
             renamed.push(renamedItem);
             renamedLabels.push(`${carrier.name} → ${cat}`);
@@ -425,7 +502,7 @@ export function syncBudgetWithTransactionCategories(
         newItems.push({
             id: `cat_${Date.now()}_${seq++}`,
             name: cat,
-            target: historicalMonthlyAverage(transactions, cat, ref, false),
+            target: historicalMonthlyAverage(transactions, cat, ref, false, options),
             frequency: 'Monthly',
             type: 'Commun',
             nature: SAVINGS_CATEGORIES.has(cat) ? 'Epargne' : NEED_CATEGORIES.has(cat) ? 'Besoin' : 'Envie',

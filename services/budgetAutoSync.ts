@@ -4,7 +4,7 @@
 // réelles, détecter les postes manuels qui ont dérivé de la moyenne réelle et les réaligner en 1 clic.
 
 import type { BudgetCategory, CategorizationRule, Transaction } from '../types';
-import { syncBudgetWithTransactionCategories, historicalMonthlyAverage } from '../utils/budgetSync';
+import { syncBudgetWithTransactionCategories, historicalMonthlyAverage, type AdaptivePaceOptions } from '../utils/budgetSync';
 import { isSavingsNature, matchTransactionToCategory } from '../utils/budget';
 import { isTransferOrVirement } from '../utils/spendRules';
 import { categoryKey, isUncategorizedCategory, ruleCategorize } from './import/categoryRules';
@@ -35,10 +35,14 @@ export interface BudgetSyncPatchResult {
 export function computeBudgetSyncPatch(
     transactions: readonly Transaction[],
     rawBudgetItems: readonly BudgetCategory[],
-    options: { allowRemoval: boolean; refDate?: Date },
+    options: { allowRemoval: boolean; refDate?: Date } & AdaptivePaceOptions,
 ): BudgetSyncPatchResult {
     const cleaned = rawBudgetItems.filter((i) => !EXCLUDED_TRANSFER_NAMES.has((i.name ?? '').trim()));
     const removedTransfers = cleaned.length !== rawBudgetItems.length;
+    const paceOptions: AdaptivePaceOptions | undefined =
+        options.subscriptions || options.dismissedSubscriptions
+            ? { subscriptions: options.subscriptions, dismissedSubscriptions: options.dismissedSubscriptions }
+            : undefined;
 
     if (transactions.length === 0) {
         return {
@@ -57,6 +61,7 @@ export function computeBudgetSyncPatch(
         cleaned,
         options.refDate,
         false,
+        paceOptions,
     );
 
     if (!sync.changed) {
@@ -91,7 +96,7 @@ export function computeBudgetSyncPatch(
             if (refreshed.target !== b.target) recomputedCount++;
             return refreshed;
         }
-        const computedTarget = historicalMonthlyAverage(transactions as Transaction[], b.name, options.refDate, false);
+        const computedTarget = historicalMonthlyAverage(transactions as Transaction[], b.name, options.refDate, false, paceOptions);
         if (computedTarget !== b.target) {
             recomputedCount++;
             return { ...b, target: computedTarget };
@@ -180,6 +185,34 @@ export function realignItemsToRealAverage(
             autoTarget: true,
         };
     });
+}
+
+/**
+ * Copie le rythme adaptatif (« selon dépenses ») dans « Mon budget prévu » pour chaque
+ * poste de dépense (hors Épargne) ayant un rythme positif fini.
+ */
+export function applySpendingBudgetToPlanned(
+    budgetItems: readonly BudgetCategory[],
+    spendingMonthlyByName: Readonly<Record<string, number>>,
+): { items: BudgetCategory[]; updatedCount: number } {
+    let updatedCount = 0;
+    const items = budgetItems.map((item) => {
+        if (isSavingsNature(item.nature)) return item;
+        const val = spendingMonthlyByName[item.name];
+        if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return item;
+        const nextTarget = Math.max(0, Math.round(val));
+        if (toMonthlyAmount(item) === nextTarget && item.frequency === 'Monthly' && item.autoTarget === false) {
+            return item;
+        }
+        updatedCount++;
+        return {
+            ...item,
+            target: nextTarget,
+            frequency: 'Monthly' as const,
+            autoTarget: false,
+        };
+    });
+    return { items: updatedCount > 0 ? items : (budgetItems as BudgetCategory[]), updatedCount };
 }
 
 export interface UnclassifiedDepositGroup {

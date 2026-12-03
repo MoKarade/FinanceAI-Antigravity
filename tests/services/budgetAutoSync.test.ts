@@ -3,6 +3,7 @@ import {
     computeBudgetSyncPatch,
     findDriftedManualItems,
     realignItemsToRealAverage,
+    applySpendingBudgetToPlanned,
     findUnclassifiedPositiveDeposits,
     reclassifyDepositsAsIncome,
     autoUpgradeUncategorizedExpenses,
@@ -214,5 +215,18 @@ describe('budgetAutoSync', () => {
         expect(created).toBeDefined();
         expect(created?.nature).toBe('Besoin');
         expect(created?.target).toBe(140);
+    });
+
+    it('applySpendingBudgetToPlanned copie le budget selon dépenses vers Mon budget prévu sans toucher à Épargne', () => {
+        const items: BudgetCategory[] = [
+            { id: 'b1', name: 'Épicerie', target: 500, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: true },
+            { id: 'b2', name: 'Restaurants', target: 150, frequency: 'Monthly', type: 'Commun', nature: 'Envie', autoTarget: false },
+            { id: 'b3', name: 'CELI', target: 600, frequency: 'Monthly', type: 'Commun', nature: 'Epargne', autoTarget: false },
+        ];
+        const res = applySpendingBudgetToPlanned(items, { Épicerie: 680, Restaurants: 240, CELI: 100 });
+        expect(res.updatedCount).toBe(2);
+        expect(res.items.find((i) => i.id === 'b1')).toMatchObject({ target: 680, frequency: 'Monthly', autoTarget: false });
+        expect(res.items.find((i) => i.id === 'b2')).toMatchObject({ target: 240, frequency: 'Monthly', autoTarget: false });
+        expect(res.items.find((i) => i.id === 'b3')).toMatchObject({ target: 600, nature: 'Epargne' });
     });
 });

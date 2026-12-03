@@ -48,6 +48,8 @@ interface MonthlySpendingVsBudgetChartProps {
     isPrivacyMode?: boolean;
     className?: string;
     compact?: boolean;
+    /** Libellé du budget de référence (ex. « Mon budget prévu » ou « Budget selon dépenses »). */
+    referenceLabel?: string;
 }
 
 function formaterMoisCourt(moisIso: string): string {
@@ -68,6 +70,7 @@ export const MonthlySpendingVsBudgetChart: React.FC<MonthlySpendingVsBudgetChart
     isPrivacyMode: propPrivacyMode,
     className = '',
     compact = false,
+    referenceLabel = 'Budget cible',
 }) => {
     const storeTransactions = useFinanceStore((s) => s.transactions);
     const storeBudgetItems = useFinanceStore((s) => s.budgetItems);
@@ -174,10 +177,10 @@ export const MonthlySpendingVsBudgetChart: React.FC<MonthlySpendingVsBudgetChart
         },
         {
             key: 'budget',
-            label: 'Budget cible',
+            label: referenceLabel,
             format: (v) => (isPrivacyMode ? MASKED_AMOUNT_LABEL : formatCAD(Number(v))),
         },
-    ], [isPrivacyMode]);
+    ], [isPrivacyMode, referenceLabel]);
 
     const colonnesPostes = useMemo<ChartDataColumn[]>(() => [
         { key: 'poste', label: 'Poste budgétaire' },
@@ -188,10 +191,10 @@ export const MonthlySpendingVsBudgetChart: React.FC<MonthlySpendingVsBudgetChart
         },
         {
             key: 'budget',
-            label: 'Budget cible',
+            label: referenceLabel,
             format: (v) => (isPrivacyMode ? MASKED_AMOUNT_LABEL : formatCAD(Number(v))),
         },
-    ], [isPrivacyMode]);
+    ], [isPrivacyMode, referenceLabel]);
 
     const aucuneDonnee = budgetMensuel === 0 && donneesMensuelles.every((d) => d.depenses === 0);
 
@@ -206,7 +209,7 @@ export const MonthlySpendingVsBudgetChart: React.FC<MonthlySpendingVsBudgetChart
                 <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                         <h2 className="text-base sm:text-lg font-semibold text-ink-50 tracking-normal">
-                            Dépenses mensuelles vs Budget
+                            Dépenses mensuelles vs {referenceLabel === 'Budget cible' ? 'Budget' : referenceLabel}
                         </h2>
                         {ecartMoisCourant !== null && (
                             <span
@@ -373,7 +376,7 @@ export const MonthlySpendingVsBudgetChart: React.FC<MonthlySpendingVsBudgetChart
                                 )}
                                 <Bar
                                     dataKey="budget"
-                                    name="Budget cible"
+                                    name={referenceLabel}
                                     fill="var(--bordure-champ)"
                                     fillOpacity={0.3}
                                     radius={[2, 2, 0, 0]}
@@ -448,7 +451,7 @@ export const MonthlySpendingVsBudgetChart: React.FC<MonthlySpendingVsBudgetChart
                                 />
                                 <Bar
                                     dataKey="budget"
-                                    name="Budget cible"
+                                    name={referenceLabel}
                                     fill="var(--bordure-champ)"
                                     fillOpacity={0.3}
                                     radius={[2, 2, 0, 0]}

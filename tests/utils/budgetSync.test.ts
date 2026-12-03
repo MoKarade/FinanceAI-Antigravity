@@ -447,4 +447,54 @@ describe('rythme mensuel actuel (« en ce moment »)', () => {
         expect(synced.changed).toBe(true);
         expect(synced.items[0].target).toBe(1720);
     });
+
+    it('amortit un pic isolé via la médiane 6 mois, suit les hausses progressives et respecte abonnements épinglés / ignorés', () => {
+        const refNov = new Date(2026, 10, 15, 12, 0);
+        // 1. Épicerie : pic ponctuel (1400 $) au milieu de mois réguliers ~400 $ → médiane (400 $) plutôt que moyenne gonflée
+        // 2. Restaurants : hausse graduelle 200 → 260 → 320 → 380 → pondéré vers la récence (> 320) et adapté si mois courant élevé
+        // 3. Abonnements : charge épinglée manuellement (45 $/mois) sert de plancher même sans historique récurrent complet
+        // 4. Assurances : charge ignorée (dismissedSubscriptions) ne relève PAS le plancher
+        const txs: Transaction[] = [
+            tx({ category: 'Épicerie', payee: 'IGA', amount: -400, date: '2026-06-10' }),
+            tx({ category: 'Épicerie', payee: 'IGA', amount: -400, date: '2026-07-10' }),
+            tx({ category: 'Épicerie', payee: 'IGA', amount: -1400, date: '2026-08-10' }),
+            tx({ category: 'Épicerie', payee: 'IGA', amount: -400, date: '2026-09-10' }),
+            tx({ category: 'Épicerie', payee: 'IGA', amount: -400, date: '2026-10-10' }),
+
+            tx({ category: 'Restaurants', payee: 'BISTRO', amount: -200, date: '2026-07-10' }),
+            tx({ category: 'Restaurants', payee: 'BISTRO', amount: -260, date: '2026-08-10' }),
+            tx({ category: 'Restaurants', payee: 'BISTRO', amount: -320, date: '2026-09-10' }),
+            tx({ category: 'Restaurants', payee: 'BISTRO', amount: -380, date: '2026-10-10' }),
+
+            tx({ category: 'Assurances', payee: 'DESJARDINS ASSUR', amount: -110, date: '2026-08-05' }),
+            tx({ category: 'Assurances', payee: 'DESJARDINS ASSUR', amount: -110, date: '2026-09-05' }),
+            tx({ category: 'Assurances', payee: 'DESJARDINS ASSUR', amount: -110, date: '2026-10-05' }),
+        ];
+
+        const pace = computeCurrentMonthlyPaceByCategory(
+            txs,
+            ['Épicerie', 'Restaurants', 'Abonnements', 'Assurances'],
+            refNov,
+            {
+                subscriptions: [
+                    { payee: 'Salle Sport', averageAmount: 45, yearlyCost: 540, dayOfMonth: 1, category: 'Abonnements', lastDate: '2026-10-01' },
+                ],
+                dismissedSubscriptions: ['desjardins assur'],
+            },
+        );
+
+        expect(pace['Épicerie']).toBe(400);
+        // 260*0.25 + 320*0.35 + 380*0.40 = 329 (plus réactif qu'une moyenne plate 320)
+        expect(pace['Restaurants']).toBe(329);
+        expect(pace['Abonnements']).toBe(45);
+        expect(pace['Assurances']).toBe(110);
+
+        // Si le mois courant (nov.) dépasse nettement (> +15 %) le rythme 329, adaptation douce à la hausse
+        const txsWithCurSurge = [
+            ...txs,
+            tx({ category: 'Restaurants', payee: 'BISTRO', amount: -520, date: '2026-11-12' }),
+        ];
+        const surgePace = computeCurrentMonthlyPaceByCategory(txsWithCurSurge, ['Restaurants'], refNov);
+        expect(surgePace['Restaurants']).toBe(Math.round(329 * 0.65 + 520 * 0.35));
+    });
 });
