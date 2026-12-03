@@ -76,6 +76,7 @@ describe('BudgetOptimizeModal — optimiseur IA du budget prévu', () => {
         expect(chatStream).toHaveBeenCalledTimes(1);
         const callArgs = chatStream.mock.calls[0];
         expect(callArgs[2]?.model).toBe('gemini-4-neon');
+        expect(callArgs[2]?.maxTokens).toBeGreaterThanOrEqual(4096);
 
         // Décoche Restaurants → seul Épicerie doit être appliqué
         const chkResto = screen.getByLabelText("Appliquer l'ajustement pour Restaurants") as HTMLInputElement;
@@ -86,5 +87,31 @@ describe('BudgetOptimizeModal — optimiseur IA du budget prévu', () => {
         fireEvent.click(screen.getByRole('button', { name: /Appliquer \(1\)/i }));
         expect(onApply).toHaveBeenCalledWith([{ id: 'c1', monthlyTarget: 650 }]);
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('accepte des alias de clés JSON / nombres en chaîne et propose d’enregistrer une clé absente', async () => {
+        chatStream.mockImplementation(async function* () {
+            yield JSON.stringify({
+                resume: 'Plan ajusté.',
+                propositions: [
+                    { poste: 'Epicerie', montant: '640', raison: 'Plus proche du réel.' },
+                ],
+            });
+        });
+
+        render(<BudgetOptimizeModal {...baseProps} apiKey="" />);
+        const keyInput = screen.getByLabelText('Clé API Google Gemini') as HTMLInputElement;
+        fireEvent.change(keyInput, { target: { value: 'AIzaSyTestInlineKey123' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }));
+
+        await waitFor(() => {
+            expect(screen.queryByLabelText('Clé API Google Gemini')).toBeNull();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /Lancer l'optimisation IA/i }));
+        await waitFor(() => {
+            expect(screen.getByText('Plan ajusté.')).toBeInTheDocument();
+            expect(screen.getByText(/Plus proche du réel/i)).toBeInTheDocument();
+        });
     });
 });

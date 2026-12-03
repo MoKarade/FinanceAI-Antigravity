@@ -229,4 +229,17 @@ describe('budgetAutoSync', () => {
         expect(res.items.find((i) => i.id === 'b2')).toMatchObject({ target: 240, frequency: 'Monthly', autoTarget: false });
         expect(res.items.find((i) => i.id === 'b3')).toMatchObject({ target: 600, nature: 'Epargne' });
     });
+
+    it('n’écrase jamais un poste manuel (autoTarget: false) mis à 0 $ lors de la synchro incrémentale', () => {
+        const transactions: Transaction[] = [
+            tx('1', '2026-07-10', 'Épicerie', -600),
+            tx('2', '2026-08-10', 'Épicerie', -600),
+            tx('3', '2026-08-15', 'Loisirs', -200),
+        ];
+        const existing: BudgetCategory[] = [
+            { id: 'ep1', name: 'Épicerie', target: 0, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: false },
+        ];
+        const patch = computeBudgetSyncPatch(transactions, existing, { allowRemoval: false, refDate: REF });
+        expect(patch.items.find((i) => i.id === 'ep1')?.target).toBe(0);
+    });
 });

@@ -320,3 +320,54 @@ describe('BudgetGroupTable — nom accessible du montant par poste', () => {
         act(() => { useFinanceStore.setState({ isPrivacyMode: false }); });
     });
 });
+
+describe('BudgetGroupTable — édition directe en ligne et alignement 1 clic', () => {
+    const item: BudgetCategory = {
+        id: 'c1', name: 'Épicerie', target: 400, frequency: 'Monthly', type: 'Commun', nature: 'Besoin', autoTarget: false,
+    };
+
+    it('permet de vider puis modifier directement la cible dans le tableau sans envoyer 0 avant validation', () => {
+        const onUpdateItem = vi.fn();
+        render(
+            <BudgetGroupTable
+                {...baseProps}
+                nature="Besoin"
+                items={[item]}
+                allItems={[item]}
+                getDisplayTarget={() => 400}
+                onUpdateItem={onUpdateItem}
+                onAddItem={vi.fn()}
+            />
+        );
+        const input = screen.getByLabelText('Budget prévu — Épicerie') as HTMLInputElement;
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: '' } });
+        expect(input.value).toBe('');
+        expect(onUpdateItem).not.toHaveBeenCalled();
+
+        fireEvent.change(input, { target: { value: '625' } });
+        expect(onUpdateItem).toHaveBeenCalledWith(0, 'target', 625);
+        fireEvent.blur(input);
+        expect(onUpdateItem).toHaveBeenLastCalledWith(0, 'target', 625);
+    });
+
+    it('affiche le rythme réel « Selon dép. » sous le champ et permet de l’appliquer en 1 clic', () => {
+        const onApplyAdaptiveTarget = vi.fn();
+        render(
+            <BudgetGroupTable
+                {...baseProps}
+                nature="Besoin"
+                items={[item]}
+                allItems={[item]}
+                getDisplayTarget={() => 400}
+                avgMonthlyMap={{ Épicerie: 580 }}
+                spendingPaceDisplayMap={{ Épicerie: 580 }}
+                onApplyAdaptiveTarget={onApplyAdaptiveTarget}
+                onAddItem={vi.fn()}
+            />
+        );
+        const btn = screen.getByRole('button', { name: 'Aligner Épicerie sur les dépenses réelles' });
+        fireEvent.click(btn);
+        expect(onApplyAdaptiveTarget).toHaveBeenCalledWith('c1', 580);
+    });
+});

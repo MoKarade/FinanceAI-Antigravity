@@ -3,9 +3,12 @@ import { z } from 'zod';
 import type { BudgetCategory } from '../../types';
 import { useFinanceStore } from '../../store/useFinanceStore';
 import { chatStream, safeJsonValidate } from '../../services/gemini';
+import { cleGemini } from '../../services/geminiAssistant';
+import { cleanGeminiApiKey } from '../../services/aiChat/geminiCore';
+import { saveApiKeys } from '../../services/secureKeyStore';
 import { MODEL_IDS, modelLabelFromId } from '../../services/aiChat/models';
 import { logError } from '../../services/errorLogger';
-import { messageErreurIa } from '../../services/messageErreurIa';
+import { causeErreurIa, messageErreurIa } from '../../services/messageErreurIa';
 import { matchTransactionToCategory } from '../../utils/budget';
 import { formatCAD, formatSigned } from '../../utils/format';
 import { PROMPT_DATA_ISOLATION_NOTE, sanitizePromptText, wrapUserData } from '../../utils/promptSafety';
@@ -66,18 +69,62 @@ export interface BudgetOptimizeModalProps {
     onApplyProposals: (updates: Array<{ id: string; monthlyTarget: number }>) => void;
 }
 
-const ProposalItemSchema = z.object({
-    category: z.string().min(1),
-    proposedMonthlyTarget: z.number().finite().min(0),
-    reason: z.string().min(1),
-});
+const ProposalItemSchema = z.preprocess(
+    (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const o = raw as Record<string, unknown>;
+        return {
+            category: o.category ?? o.categorie ?? o.name ?? o.poste,
+            proposedMonthlyTarget:
+                o.proposedMonthlyTarget ?? o.proposedTarget ?? o.monthlyTarget ?? o.target ?? o.montant,
+            reason: o.reason ?? o.raison ?? o.explication ?? 'Ajustement suggéré selon tes dépenses.',
+        };
+    },
+    z.object({
+        category: z.string().min(1),
+        proposedMonthlyTarget: z.coerce.number().finite().min(0),
+        reason: z.string().min(1),
+    }),
+);
 
-const BudgetOptimizationSchema = z.object({
-    summary: z.string().min(1),
-    proposals: z.array(ProposalItemSchema).max(20),
-});
+const BudgetOptimizationSchema = z.preprocess(
+    (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const o = raw as Record<string, unknown>;
+        return {
+            summary: o.summary ?? o.resume ?? o['résumé'] ?? 'Optimisation du budget proposée selon tes priorités.',
+            proposals: o.proposals ?? o.propositions ?? o.ajustements ?? [],
+        };
+    },
+    z.object({
+        summary: z.string().min(1),
+        proposals: z.array(ProposalItemSchema).max(20),
+    }),
+);
 
-const OPTIMIZE_SYSTEM = `Tu es un conseiller financier québécois rigoureux. Tu aides l'utilisateur à optimiser "Mon budget prévu" mensuel à partir de ses vraies dépenses, de son revenu net et de son objectif.
+function normalizeCategoryText(value: string): string {
+    return value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+}
+
+function findBudgetItemByAiCategory(
+    rawCategory: string,
+    budgetItems: readonly BudgetCategory[],
+): BudgetCategory | undefined {
+    const direct = matchTransactionToCategory(rawCategory, budgetItems);
+    if (direct) return direct;
+    const needle = normalizeCategoryText(rawCategory);
+    if (!needle) return undefined;
+    return budgetItems.find((item) => {
+        const hay = normalizeCategoryText(item.name);
+        return hay === needle || hay.includes(needle) || needle.includes(hay);
+    });
+}
+
+const OPTIMIZE_SYSTEM = `Tu es un conseiller financier québécois rigoureux. Tu aides l'utilisateur à optimiser "Mon budget prévu" mensuel à partir des dépenses observées, de son revenu net et de son objectif.
 
 ${PROMPT_DATA_ISOLATION_NOTE}`;
 
@@ -154,12 +201,18 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
     onApplyProposals,
 }) => {
     const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
+    const storeGeminiKey = useFinanceStore((s) => cleGemini(s));
+    const updateApiKeys = useFinanceStore((s) => s.updateApiKeys);
+    const effectiveApiKey = cleanGeminiApiKey(apiKey) || storeGeminiKey;
+
     const [goal, setGoal] = useState<BudgetOptimizeGoal>('equilibre');
     const [instruction, setInstruction] = useState('');
     const [isStreaming, setIsStreaming] = useState(false);
-    const [streamingText, setStreamingText] = useState('');
     const [result, setResult] = useState<OptimizationResult | null>(null);
     const [erreur, setErreur] = useState<string | null>(null);
+    const [showKeySetup, setShowKeySetup] = useState(false);
+    const [saisieCle, setSaisieCle] = useState('');
+    const [savingKey, setSavingKey] = useState(false);
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const abortRef = useRef<AbortController | null>(null);
     const instructionInputRef = useRef<HTMLInputElement | null>(null);
@@ -174,7 +227,8 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
             return;
         }
         setErreur(null);
-    }, [isOpen]);
+        setShowKeySetup(!effectiveApiKey);
+    }, [isOpen, effectiveApiKey]);
 
     useEffect(() => () => {
         abortRef.current?.abort();
@@ -190,12 +244,33 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
         [budgetItems],
     );
 
+    const handleSaveKey = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const clean = cleanGeminiApiKey(saisieCle);
+        if (!clean || savingKey) return;
+        setSavingKey(true);
+        try {
+            updateApiKeys({ gemini: clean });
+            try {
+                await saveApiKeys(useFinanceStore.getState().apiKeys);
+            } catch {
+                // La clé reste active en mémoire pour la session courante.
+            }
+            setSaisieCle('');
+            setShowKeySetup(false);
+            setErreur(null);
+        } finally {
+            setSavingKey(false);
+        }
+    };
+
     const handleLaunch = async () => {
         if (isPrivacyMode) {
             setErreur(MESSAGE_DIAGNOSTIC_MODE_DISCRET);
             return;
         }
-        if (!apiKey) {
+        if (!effectiveApiKey) {
+            setShowKeySetup(true);
             setErreur(messageErreurIa(null, { cleAbsente: true }));
             return;
         }
@@ -209,7 +284,6 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
         abortRef.current = controller;
 
         setIsStreaming(true);
-        setStreamingText('');
         setResult(null);
         setErreur(null);
 
@@ -225,12 +299,11 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
             });
             for await (const chunk of chatStream(
                 [{ role: 'user', content: prompt }],
-                apiKey,
-                { model: targetModelId, system: OPTIMIZE_SYSTEM, maxTokens: 1600, signal: controller.signal },
+                effectiveApiKey,
+                { model: targetModelId, system: OPTIMIZE_SYSTEM, maxTokens: 6144, timeoutMs: 45_000, signal: controller.signal },
             )) {
                 if (controller.signal.aborted) return;
                 accumulator += chunk;
-                setStreamingText(accumulator);
             }
 
             if (controller.signal.aborted) return;
@@ -239,7 +312,7 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
                 const seenIds = new Set<string>();
                 const proposals: BudgetOptimizeProposal[] = [];
                 for (const rawProp of validated.proposals) {
-                    const matched = matchTransactionToCategory(rawProp.category, budgetItems);
+                    const matched = findBudgetItemByAiCategory(rawProp.category, budgetItems);
                     if (!matched) continue;
                     const itemId = matched.id ?? matched.name;
                     if (seenIds.has(itemId)) continue;
@@ -267,6 +340,9 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
         } catch (err) {
             if (controller.signal.aborted) return;
             logError({ source: 'ai', severity: 'error', message: 'Optimisation budget IA : échec du streaming', error: err });
+            if (causeErreurIa(err) === 'cle-refusee') {
+                setShowKeySetup(true);
+            }
             setErreur(messageErreurIa(err));
         } finally {
             if (!controller.signal.aborted) {
@@ -367,6 +443,39 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
                         />
                     </label>
 
+                    {showKeySetup && (
+                        <form onSubmit={handleSaveKey} className="rounded-xl border border-bordure-champ bg-surface-douce px-3.5 py-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-meta font-semibold text-ink-50">Clé API Google Gemini requise</span>
+                                <a
+                                    href="https://aistudio.google.com/apikey"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="touch-target min-h-11 inline-flex items-center text-tiny text-repere hover:underline focus-ring rounded-sm"
+                                >
+                                    Créer une clé gratuite
+                                </a>
+                            </div>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                    type="password"
+                                    value={saisieCle}
+                                    onChange={(e) => setSaisieCle(e.target.value)}
+                                    placeholder="Colle ta clé Google Gemini (AIza…)"
+                                    aria-label="Clé API Google Gemini"
+                                    className="touch-target min-h-11 flex-1 px-3 py-2 text-body text-ink-50 placeholder:text-ink-400"
+                                />
+                                <button
+                                    type="submit"
+                                    disabled={!cleanGeminiApiKey(saisieCle) || savingKey}
+                                    className="touch-target min-h-11 px-4 py-2 rounded-xl bg-accent hover:bg-accent-fonce text-sur-accent text-meta font-semibold disabled:opacity-50 focus-ring cursor-pointer shrink-0"
+                                >
+                                    {savingKey ? 'Enregistrement…' : 'Enregistrer'}
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bordure bg-fond/70 px-3.5 py-2.5 text-meta">
                         <span className="text-ink-300">
                             Budget prévu actuel : <PrivateAmount className="font-mono font-semibold text-ink-50">{formatCAD(totalCurrentPlanned)}</PrivateAmount>/mois
@@ -383,16 +492,9 @@ export const BudgetOptimizeModal: React.FC<BudgetOptimizeModalProps> = ({
                     </div>
 
                     {isStreaming && (
-                        <div className="space-y-2.5">
-                            <div className="bg-surface-douce border border-bordure rounded-xl px-3.5 py-2.5 flex items-center gap-3">
-                                <div className="w-4 h-4 border-2 border-repere border-t-transparent rounded-full animate-spin shrink-0" aria-hidden="true" />
-                                <p className="text-meta text-ink-300">{modelName} compare tes cibles prévues à tes dépenses réelles…</p>
-                            </div>
-                            {streamingText && (
-                                <div className="bg-fond/80 border border-bordure rounded-xl p-3 max-h-36 overflow-y-auto">
-                                    <p className="text-tiny text-ink-400 font-mono whitespace-pre-wrap leading-relaxed">{streamingText}</p>
-                                </div>
-                            )}
+                        <div className="bg-surface-douce border border-bordure rounded-xl px-3.5 py-3 flex items-center gap-3">
+                            <div className="w-4 h-4 border-2 border-repere border-t-transparent rounded-full animate-spin shrink-0" aria-hidden="true" />
+                            <p className="text-meta text-ink-200">{modelName} analyse ton budget et tes dépenses…</p>
                         </div>
                     )}
 

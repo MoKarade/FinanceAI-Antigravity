@@ -274,7 +274,7 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(screen.queryByText(/Moy\. 12 mois/i)).toBeNull();
         const cad = (n: number) => formatCAD(n).replace(/[\u00a0\u202f]/g, ' ');
         const row = () => screen.getByRole('button', { name: 'Restaurants' }).closest('tr') as HTMLElement;
-        expect(within(row()).getByText(cad(200))).toBeInTheDocument();
+        expect(within(row()).getByDisplayValue('200')).toBeInTheDocument();
 
         // Vue Année : la cible suit la normalisation de période (×12).
         fireEvent.click(getByText('Année'));
@@ -687,8 +687,7 @@ describe('Budget — refonte UI (Phase C3)', () => {
         expect(reel).toBe('200'); // uniquement Restaurants (t2 et t3 ignorés)
     });
 
-    it('différencie « Mon budget prévu » et « Selon mes dépenses », et copie le rythme réel en 1 clic', () => {
-        localStorage.removeItem('financeai_budget_mode');
+    it('garde une vue unique épurée avec édition en ligne, optimisation IA et alignement sur les dépenses', () => {
         const setBudgetItems = vi.fn();
         const now = new Date();
         const ymOffset = (delta: number) => {
@@ -705,23 +704,27 @@ describe('Budget — refonte UI (Phase C3)', () => {
         ];
         render(<Budget {...baseProps} transactions={txs} budgetItems={items} setBudgetItems={setBudgetItems} />);
 
-        // Mode par défaut : Mon budget prévu (en-tête Cible / mois + bouton Optimiser avec l'IA)
-        expect(screen.getByRole('radio', { name: 'Mon budget prévu' })).toHaveAttribute('aria-checked', 'true');
+        // Plus de sélecteur multi-vues « Mode de budget »
+        expect(screen.queryByRole('radiogroup', { name: 'Mode de budget' })).toBeNull();
         expect(screen.getAllByText('Cible / mois').length).toBeGreaterThan(0);
-        expect(screen.getByRole('button', { name: /Optimiser avec l'IA/i })).toBeInTheDocument();
 
-        // Bascule vers « Selon mes dépenses »
-        fireEvent.click(screen.getByRole('radio', { name: 'Selon mes dépenses' }));
-        expect(screen.getByRole('radio', { name: 'Selon mes dépenses' })).toHaveAttribute('aria-checked', 'true');
-        expect(screen.getAllByText('Selon dépenses / mois').length).toBeGreaterThan(0);
-
-        // Copier dans mon budget prévu met à jour Épicerie avec le rythme des dépenses sans écraser CELI
-        fireEvent.click(screen.getByRole('button', { name: /Copier dans mon budget prévu/i }));
+        // Édition en ligne directe sur Épicerie
+        const input = screen.getByLabelText('Budget prévu — Épicerie') as HTMLInputElement;
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: '550' } });
+        fireEvent.blur(input);
         expect(setBudgetItems).toHaveBeenCalled();
-        const lastCall = setBudgetItems.mock.calls[setBudgetItems.mock.calls.length - 1][0] as BudgetCategory[];
-        const epicerie = lastCall.find((i) => i.id === 'ep1');
-        expect(epicerie?.target).toBeGreaterThan(400);
-        expect(lastCall.find((i) => i.id === 'cel1')?.target).toBe(500);
-        localStorage.removeItem('financeai_budget_mode');
+        const afterEdit = setBudgetItems.mock.calls[setBudgetItems.mock.calls.length - 1][0] as BudgetCategory[];
+        expect(afterEdit.find((i) => i.id === 'ep1')?.target).toBe(550);
+
+        // Bouton Optimiser avec l'IA ouvre le modal
+        fireEvent.click(screen.getByRole('button', { name: /Optimiser avec l'IA/i }));
+        expect(screen.getByText(/Optimiser mon budget prévu avec l'IA/i)).toBeInTheDocument();
+
+        // Aligner sur mes dépenses copie le rythme réel dans Épicerie sans écraser CELI
+        fireEvent.click(screen.getByRole('button', { name: /Aligner sur mes dépenses/i }));
+        const afterAlign = setBudgetItems.mock.calls[setBudgetItems.mock.calls.length - 1][0] as BudgetCategory[];
+        expect(afterAlign.find((i) => i.id === 'ep1')?.target).toBeGreaterThan(400);
+        expect(afterAlign.find((i) => i.id === 'cel1')?.target).toBe(500);
     });
 });

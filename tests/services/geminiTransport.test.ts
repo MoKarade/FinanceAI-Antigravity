@@ -94,4 +94,27 @@ describe('gemini.ts — transport Google Gemini', () => {
         expect(targetOf(call)).not.toContain('key=');
         expect(headersOf(call).get('x-goog-api-key')).toBe('AIzaSy-valid-key');
     });
+
+    it('chat() ignore les blocs thought: true de Gemini 4 pour ne retourner que la réponse finale', async () => {
+        fetchSpy = vi.fn().mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    candidates: [{
+                        content: {
+                            parts: [
+                                { thought: true, text: 'Réflexion interne à ne pas mêler au JSON' },
+                                { text: '{"summary":"OK","proposals":[]}' },
+                            ],
+                        },
+                        finishReason: 'STOP',
+                    }],
+                }),
+                { status: 200 },
+            ),
+        );
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const text = await chat([{ role: 'user', content: 'Optimise' }], 'AIzaSy-valid-key');
+        expect(text).toBe('{"summary":"OK","proposals":[]}');
+    });
 });

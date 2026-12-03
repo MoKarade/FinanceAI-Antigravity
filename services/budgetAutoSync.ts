@@ -90,7 +90,7 @@ export function computeBudgetSyncPatch(
 
     let recomputedCount = 0;
     const updatedCleaned = cleaned.map((b) => {
-        if (b.autoTarget !== true && b.target !== 0) return b;
+        if (b.autoTarget !== true && (b.autoTarget === false || b.target !== 0)) return b;
         const refreshed = sync.items.find((i) => i.id === b.id && i.name === b.name);
         if (refreshed) {
             if (refreshed.target !== b.target) recomputedCount++;

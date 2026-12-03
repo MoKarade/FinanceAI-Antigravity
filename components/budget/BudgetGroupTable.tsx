@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { CHART_TOOLTIP_STYLE } from '../../utils/chartTooltip';
 import { BudgetCategory } from '../../types';
 import { PrivateAmount } from '../ui/PrivateAmount';
@@ -12,7 +12,7 @@ import { isSavingsNature } from '../../utils/budget';
 import { ChartDataTable } from '../ui/ChartDataTable';
 import { useFinanceStore } from '../../store/useFinanceStore';
 import { useViewportBelowLg } from '../../hooks/useViewportBelowLg';
-import type { BudgetReferenceMode, TimeView } from './pilotage';
+import type { TimeView } from './pilotage';
 
 
 /**
@@ -71,11 +71,102 @@ const COULEUR_GROUPE: Record<'Besoin' | 'Envie' | 'Epargne', string> = {
     Epargne: 'gf-alloc-reer',
 };
 
-const LIBELLES_PERIODE: Record<TimeView, { cible: string; selonDepenses: string; reel: string }> = {
-    MONTH: { cible: 'Cible / mois', selonDepenses: 'Selon dépenses / mois', reel: 'Réel ce mois' },
-    QUARTER: { cible: 'Cible / trim.', selonDepenses: 'Selon dépenses / trim.', reel: 'Réel ce trim.' },
-    YEAR: { cible: 'Cible / an', selonDepenses: 'Selon dépenses / an', reel: 'Réel cette année' },
-    CUSTOM: { cible: 'Cible / période', selonDepenses: 'Selon dépenses / période', reel: 'Réel (période)' },
+const LIBELLES_PERIODE: Record<TimeView, { cible: string; reel: string }> = {
+    MONTH: { cible: 'Cible / mois', reel: 'Réel ce mois' },
+    QUARTER: { cible: 'Cible / trim.', reel: 'Réel ce trim.' },
+    YEAR: { cible: 'Cible / an', reel: 'Réel cette année' },
+    CUSTOM: { cible: 'Cible / période', reel: 'Réel (période)' },
+};
+
+function parseDraftNumber(raw: string): number | null {
+    const normalized = raw.replace(/[\s\u00A0\u202F]/g, '').replace(',', '.').replace(/[^\d.-]/g, '');
+    if (!normalized || normalized === '-' || normalized === '.') return null;
+    const n = Number(normalized);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function fromMonthlyToItemTarget(monthlyValue: number, frequency: BudgetCategory['frequency']): number {
+    if (frequency === 'Yearly') return Math.round(monthlyValue * 12);
+    if (frequency === 'Quarterly') return Math.round(monthlyValue * 3);
+    if (frequency === 'Weekly') return Math.round(monthlyValue / 4.33);
+    return Math.round(monthlyValue);
+}
+
+interface InlineTargetInputProps {
+    item: BudgetCategory;
+    displayTarget: number;
+    onCommitMonthly: (monthlyValue: number) => void;
+    compact?: boolean;
+}
+
+const InlineTargetInput: React.FC<InlineTargetInputProps> = ({
+    item,
+    displayTarget,
+    onCommitMonthly,
+    compact = false,
+}) => {
+    const [draft, setDraft] = useState<string | null>(null);
+    const cancellingRef = useRef(false);
+
+    const displayedValue = draft !== null ? draft : String(Math.round(displayTarget));
+
+    return (
+        <div
+            className="inline-flex items-center justify-end gap-1"
+            onClick={(e) => e.stopPropagation()}
+        >
+            <PrivateNumberInput
+                type="text"
+                inputMode="decimal"
+                value={displayedValue}
+                aria-label={`Budget prévu — ${item.name || 'poste'}`}
+                title="Modifier directement le budget prévu mensuel"
+                onFocus={(e) => {
+                    e.stopPropagation();
+                    cancellingRef.current = false;
+                    setDraft(String(Math.round(displayTarget)));
+                    e.currentTarget.select();
+                }}
+                onChange={(e) => {
+                    const raw = e.target.value;
+                    setDraft(raw);
+                    if (raw.trim() === '') return;
+                    const parsed = parseDraftNumber(raw);
+                    if (parsed !== null) {
+                        onCommitMonthly(parsed);
+                    }
+                }}
+                onBlur={() => {
+                    if (cancellingRef.current) {
+                        cancellingRef.current = false;
+                        setDraft(null);
+                        return;
+                    }
+                    if (draft !== null) {
+                        const trimmed = draft.trim();
+                        if (trimmed === '') {
+                            onCommitMonthly(0);
+                        } else {
+                            const parsed = parseDraftNumber(trimmed);
+                            if (parsed !== null) onCommitMonthly(parsed);
+                        }
+                        setDraft(null);
+                    }
+                }}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                    } else if (e.key === 'Escape') {
+                        cancellingRef.current = true;
+                        setDraft(null);
+                        e.currentTarget.blur();
+                    }
+                }}
+                className={`touch-target min-h-11 ${compact ? 'w-20 px-2 text-meta' : 'w-24 px-2.5 text-body'} rounded-lg border border-bordure bg-fond/70 hover:border-bordure-champ focus:border-bordure-champ font-mono font-medium text-right text-ink-50 transition-colors focus-ring`}
+            />
+            <span className="text-meta text-ink-400 select-none" aria-hidden="true">$</span>
+        </div>
+    );
 };
 
 interface BudgetGroupTableProps {
@@ -100,16 +191,16 @@ interface BudgetGroupTableProps {
     onAddItem: (nature: 'Besoin' | 'Envie' | 'Epargne') => void;
     /** [REFONTE-NAV-L5] Cross-link « Voir les transactions » d'un poste (catégorie du même nom). */
     onViewTransactions?: (categoryName: string) => void;
-    /** Moyenne mensuelle réelle (12 mois pleins) par nom de poste pour proposer le passage en auto. */
+    /** Moyenne mensuelle réelle par nom de poste (« Selon dépenses »). */
     avgMonthlyMap?: Readonly<Record<string, number | null | undefined>>;
     /** Passe un poste manuel en suivi automatique calé sur sa moyenne réelle mensuelle. */
     onSwitchToAuto?: (itemId: string, avgMonthly: number) => void;
-    /** Mode de référence affiché (« Mon budget prévu » vs « Budget selon dépenses »). */
-    budgetMode?: BudgetReferenceMode;
-    /** Montant de comparaison secondaire sur la période (selon dépenses ou mon budget prévu). */
-    secondaryTargetMap?: Readonly<Record<string, number>>;
+    /** Montant adaptatif (« selon dépenses ») sur la période affichée. */
+    spendingPaceDisplayMap?: Readonly<Record<string, number>>;
     /** Copie le montant « selon dépenses » d'un poste dans « Mon budget prévu ». */
     onApplyAdaptiveTarget?: (itemId: string, monthlyAmount: number) => void;
+    /** Indique si la vue est filtrée sur une seule personne du couple. */
+    isPersonFiltered?: boolean;
 }
 
 
@@ -118,7 +209,7 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
     totalBudgetDisplay, monthProgress, expandedId, onExpandToggle,
     getDisplayTarget, isSolo, splitRatio1, userNames, timeView,
     onUpdateItem, onDeleteItem, onAddItem, onViewTransactions,
-    avgMonthlyMap, onSwitchToAuto, budgetMode = 'planned', secondaryTargetMap, onApplyAdaptiveTarget,
+    avgMonthlyMap, onSwitchToAuto, spendingPaceDisplayMap, onApplyAdaptiveTarget, isPersonFiltered = false,
 }) => {
     // NB : on ne masque PLUS les groupes vides. Sinon le bouton « + Ajouter »
     // (ci-dessous) disparaissait avec eux → impossible de créer la 1re catégorie
@@ -185,19 +276,25 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                     : nature === 'Besoin'
                         ? 'gf-alloc-celi'
                         : 'gf-alloc-cash');
-        const secondaryRaw = secondaryTargetMap?.[item.name];
-        const showSecondary =
-            typeof secondaryRaw === 'number'
-            && Number.isFinite(secondaryRaw)
-            && secondaryRaw > 0
+        const spendingMonthlyRaw = avgMonthlyMap?.[item.name];
+        const spendingMonthly = typeof spendingMonthlyRaw === 'number' && Number.isFinite(spendingMonthlyRaw) && spendingMonthlyRaw > 0
+            ? spendingMonthlyRaw
+            : null;
+        const spendingDisplayCandidate = spendingPaceDisplayMap?.[item.name] ?? (timeView === 'MONTH' ? spendingMonthly : null);
+        const showPace =
+            typeof spendingDisplayCandidate === 'number'
+            && Number.isFinite(spendingDisplayCandidate)
+            && spendingDisplayCandidate > 0
+            && spendingMonthly !== null
             && !isSavingsNature(item.nature)
-            && Math.abs(secondaryRaw - displayTarget) >= 25
-            && Math.abs(secondaryRaw - displayTarget) / Math.max(1, displayTarget) >= 0.15;
+            && Math.abs(spendingDisplayCandidate - displayTarget) >= 20
+            && Math.abs(spendingDisplayCandidate - displayTarget) / Math.max(1, displayTarget) >= 0.1;
         return {
             item,
             idx,
             displayTarget,
-            secondaryTarget: showSecondary ? secondaryRaw : null,
+            spendingMonthly,
+            spendingPaceDisplay: showPace ? spendingDisplayCandidate : null,
             spent,
             remaining,
             isOver,
@@ -224,8 +321,6 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
             isPrivacyMode={isPrivacyMode} onUpdateItem={onUpdateItem} onDeleteItem={onDeleteItem} onViewTransactions={onViewTransactions}
             monthlyAvg={avgMonthlyMap?.[l.item.name] ?? null}
             onSwitchToAuto={onSwitchToAuto}
-            budgetMode={budgetMode}
-            onApplyAdaptiveTarget={onApplyAdaptiveTarget}
         />
     );
 
@@ -255,31 +350,52 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                 <ul className="px-4">
                     {lignes.map((l) => (
                         <li key={l.item.id} data-focus-section={`poste:${l.item.name}`} className="gf-row border-t border-bordure">
-                            <button
-                                type="button"
-                                aria-expanded={l.isExpanded}
-                                onClick={() => basculer(l.item.id, l.isExpanded)}
-                                className="touch-target w-full py-3 flex flex-col gap-2 text-left focus-ring rounded-sm"
-                            >
-                                <span className="w-full flex items-center justify-between gap-3">
-                                    <span className="text-body font-semibold text-ink-50 truncate">{l.item.name}</span>
-                                    <span className="font-mono text-meta text-ink-100 shrink-0 text-right">
-                                        <PrivateAmount className={l.isOver ? 'text-danger-400' : ''}>{formatCAD(l.spent)}</PrivateAmount>
-                                        {' / '}
-                                        <PrivateAmount>{formatCAD(l.displayTarget)}</PrivateAmount>
-                                        {l.secondaryTarget !== null && (
-                                            <span className="block text-[10px] text-ink-400 font-normal">
-                                                {budgetMode === 'spending' ? 'Mon plan ' : 'Selon dép. '}
-                                                <PrivateAmount>{formatCAD(l.secondaryTarget)}</PrivateAmount>
-                                            </span>
+                            <div className="w-full py-3 flex flex-col gap-2">
+                                <div className="w-full flex items-center justify-between gap-2">
+                                    <button
+                                        type="button"
+                                        aria-expanded={l.isExpanded}
+                                        onClick={() => basculer(l.item.id, l.isExpanded)}
+                                        className="touch-target min-h-11 inline-flex items-center text-body font-semibold text-ink-50 hover:underline underline-offset-2 focus-ring rounded-sm text-left truncate min-w-0"
+                                    >
+                                        {l.item.name || 'Sans nom'}
+                                    </button>
+                                    <div className="shrink-0 flex items-center gap-1.5 font-mono text-meta text-ink-100">
+                                        <PrivateAmount className={l.isOver ? 'text-danger-400' : 'text-ink-200'}>{formatCAD(l.spent)}</PrivateAmount>
+                                        <span className="text-ink-400">/</span>
+                                        {timeView === 'MONTH' && !isPersonFiltered ? (
+                                            <InlineTargetInput
+                                                item={l.item}
+                                                displayTarget={l.displayTarget}
+                                                compact
+                                                onCommitMonthly={(monthlyVal) =>
+                                                    onUpdateItem(l.idx, 'target', fromMonthlyToItemTarget(monthlyVal, l.item.frequency))
+                                                }
+                                            />
+                                        ) : (
+                                            <PrivateAmount>{formatCAD(l.displayTarget)}</PrivateAmount>
                                         )}
-                                    </span>
-                                </span>
+                                    </div>
+                                </div>
                                 {barre(l, 'w-full')}
-                                <span className="w-full flex items-center justify-end text-meta">
+                                <div className="w-full flex flex-wrap items-center justify-between gap-2 text-meta">
+                                    {l.spendingPaceDisplay !== null && l.spendingMonthly !== null && onApplyAdaptiveTarget && l.item.id ? (
+                                        <button
+                                            type="button"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                onApplyAdaptiveTarget(l.item.id!, Math.round(l.spendingMonthly!));
+                                            }}
+                                            aria-label={`Aligner ${l.item.name} sur les dépenses réelles`}
+                                            title="Copier ce rythme dans mon budget prévu"
+                                            className="touch-target min-h-11 inline-flex items-center gap-1 text-tiny font-mono text-repere hover:underline focus-ring rounded-sm cursor-pointer"
+                                        >
+                                            Selon dép. <PrivateAmount>{formatCAD(l.spendingPaceDisplay)}</PrivateAmount>
+                                        </button>
+                                    ) : <span />}
                                     <span className="font-mono"><span className={l.remaining < 0 ? 'text-danger-400' : 'text-success-400'}>Reste </span>{reste(l)}</span>
-                                </span>
-                            </button>
+                                </div>
+                            </div>
                             {l.isExpanded && <div className="pb-4 gf-accordion-panel">{editeur(l)}</div>}
                         </li>
                     ))}
@@ -291,7 +407,7 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                     <thead>
                         <tr className="text-[11px] font-semibold tracking-[0.06em] uppercase text-ink-400 border-t border-bordure bg-surface-douce/60">
                             <th scope="col" className="px-5 h-10 font-semibold">Poste</th>
-                            <th scope="col" className="px-3 font-semibold text-right">{budgetMode === 'spending' ? libelles.selonDepenses : libelles.cible}</th>
+                            <th scope="col" className="px-3 font-semibold text-right">{libelles.cible}</th>
                             <th scope="col" className="px-3 font-semibold text-right">{libelles.reel}</th>
                             <th scope="col" className="px-5 font-semibold text-right">Reste</th>
                         </tr>
@@ -318,14 +434,34 @@ export const BudgetGroupTable: React.FC<BudgetGroupTableProps> = ({
                                         </button>
                                         {barre(l, 'mt-2 max-w-[285px]')}
                                     </th>
-                                    <td className="px-3 text-right">
-                                        <PrivateAmount className="font-mono text-ink-50">{formatCAD(l.displayTarget)}</PrivateAmount>
-                                        {l.secondaryTarget !== null && (
-                                            <div className="text-[11px] font-mono text-ink-400">
-                                                {budgetMode === 'spending' ? 'Mon plan ' : 'Selon dép. '}
-                                                <PrivateAmount>{formatCAD(l.secondaryTarget)}</PrivateAmount>
-                                            </div>
-                                        )}
+                                    <td className="px-3 py-2 text-right align-middle">
+                                        <div className="inline-flex flex-col items-end">
+                                            {timeView === 'MONTH' && !isPersonFiltered ? (
+                                                <InlineTargetInput
+                                                    item={l.item}
+                                                    displayTarget={l.displayTarget}
+                                                    onCommitMonthly={(monthlyVal) =>
+                                                        onUpdateItem(l.idx, 'target', fromMonthlyToItemTarget(monthlyVal, l.item.frequency))
+                                                    }
+                                                />
+                                            ) : (
+                                                <PrivateAmount className="font-mono text-ink-50">{formatCAD(l.displayTarget)}</PrivateAmount>
+                                            )}
+                                            {l.spendingPaceDisplay !== null && l.spendingMonthly !== null && onApplyAdaptiveTarget && l.item.id && (
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        onApplyAdaptiveTarget(l.item.id!, Math.round(l.spendingMonthly!));
+                                                    }}
+                                                    aria-label={`Aligner ${l.item.name} sur les dépenses réelles`}
+                                                    title="Copier ce rythme dans mon budget prévu"
+                                                    className="touch-target mt-1 inline-flex items-center gap-1 text-[11px] font-mono text-repere hover:underline focus-ring rounded-sm cursor-pointer"
+                                                >
+                                                    Selon dép. <PrivateAmount>{formatCAD(l.spendingPaceDisplay)}</PrivateAmount>
+                                                </button>
+                                            )}
+                                        </div>
                                     </td>
                                     <td className="px-3 text-right"><PrivateAmount className={`font-mono ${l.isOver ? 'text-danger-400' : 'text-ink-50'}`}>{formatCAD(l.spent)}</PrivateAmount></td>
                                     <td className="px-5 text-right">{reste(l)}</td>
@@ -360,16 +496,15 @@ interface EditeurPosteProps {
     onViewTransactions?: BudgetGroupTableProps['onViewTransactions'];
     monthlyAvg?: number | null;
     onSwitchToAuto?: (itemId: string, avgMonthly: number) => void;
-    budgetMode?: BudgetReferenceMode;
-    onApplyAdaptiveTarget?: (itemId: string, monthlyAmount: number) => void;
 }
 
 /** Édition d'un poste (déplié) : nom, montant de base, fréquence, attribution, répartition, historique. */
 const EditeurPoste: React.FC<EditeurPosteProps> = ({
     l, nature, totalBudgetDisplay, trend, mensuel, isSolo, splitRatio1, userNames, isPrivacyMode,
-    onUpdateItem, onDeleteItem, onViewTransactions, monthlyAvg, onSwitchToAuto, budgetMode = 'planned', onApplyAdaptiveTarget,
+    onUpdateItem, onDeleteItem, onViewTransactions, monthlyAvg, onSwitchToAuto,
 }) => {
     const { item, idx, displayTarget, isOver } = l;
+    const [draftTarget, setDraftTarget] = useState<string | null>(null);
     const percentageOfBudget = totalBudgetDisplay > 0 ? (displayTarget / totalBudgetDisplay) * 100 : 0;
     // [A11Y-PRIVACY-CHAINES-RESTANTES] La répartition était UNE CHAÎNE qui mêlait les prénoms et les
     // montants — donc plus aucun nœud à masquer. Elle est maintenant une LISTE de parts : le nom reste
@@ -391,21 +526,6 @@ const EditeurPoste: React.FC<EditeurPosteProps> = ({
 
     return (
         <div className="flex flex-col gap-4 rounded-xl border border-bordure bg-fond/80 p-4">
-            {budgetMode === 'spending' && !isSavingsNature(nature) && typeof monthlyAvg === 'number' && Number.isFinite(monthlyAvg) && monthlyAvg > 0 && item.id && onApplyAdaptiveTarget && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-bordure-champ bg-surface-douce px-3 py-2 text-meta">
-                    <span className="text-ink-200">
-                        Rythme adaptatif selon tes dépenses :{' '}
-                        <PrivateAmount className="font-mono font-semibold text-ink-50">{formatCAD(Math.round(monthlyAvg))}</PrivateAmount>/mois
-                    </span>
-                    <button
-                        type="button"
-                        onClick={() => onApplyAdaptiveTarget(item.id!, Math.round(monthlyAvg))}
-                        className="touch-target min-h-11 px-3 py-1.5 rounded-xl border border-bordure-champ bg-fond hover:bg-surface text-tiny font-semibold text-ink-100 focus-ring whitespace-nowrap"
-                    >
-                        Copier dans mon budget prévu
-                    </button>
-                </div>
-            )}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <label className="flex flex-col gap-1 col-span-2 lg:col-span-1">
                     <span className={etiquette}>Nom du poste</span>
@@ -418,8 +538,24 @@ const EditeurPoste: React.FC<EditeurPosteProps> = ({
                             montant) : distinguable d'une ligne à l'autre, en mode normal comme discret. */}
                         <PrivateNumberInput
                             type="number"
-                            value={item.target}
-                            onChange={(e) => onUpdateItem(idx, 'target', parseFloat(e.target.value) || 0)}
+                            value={draftTarget !== null ? draftTarget : String(item.target)}
+                            onFocus={() => setDraftTarget(String(item.target))}
+                            onChange={(e) => {
+                                const raw = e.target.value;
+                                setDraftTarget(raw);
+                                if (raw.trim() === '') return;
+                                const parsed = parseFloat(raw);
+                                if (Number.isFinite(parsed) && parsed >= 0) {
+                                    onUpdateItem(idx, 'target', parsed);
+                                }
+                            }}
+                            onBlur={() => {
+                                if (draftTarget !== null) {
+                                    const parsed = parseFloat(draftTarget);
+                                    onUpdateItem(idx, 'target', Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+                                    setDraftTarget(null);
+                                }
+                            }}
                             className={`${champ} w-full font-mono text-right`}
                             aria-label={`Montant de base — ${item.name}`}
                             title="Modifier le montant de base"

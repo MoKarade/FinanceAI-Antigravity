@@ -7,6 +7,7 @@ import { PrivateText } from '../ui/PrivateText';
 interface BudgetForecastCardProps {
     forecast: MonthlyBudgetForecast;
     isPrivacyMode: boolean;
+    compact?: boolean;
 }
 
 const STATUS_BADGE: Record<MonthlyBudgetForecast['status'], { label: string; className: string }> = {
@@ -42,7 +43,7 @@ function formatShortIsoFr(iso: string): string {
     return new Date(y, m - 1, d).toLocaleDateString('fr-CA', { day: 'numeric', month: 'short' });
 }
 
-export const BudgetForecastCard: React.FC<BudgetForecastCardProps> = ({ forecast, isPrivacyMode }) => {
+export const BudgetForecastCard: React.FC<BudgetForecastCardProps> = ({ forecast, isPrivacyMode, compact = false }) => {
     const badge = STATUS_BADGE[forecast.status];
     const { salaryTracking } = forecast;
     const progressPct = forecast.daysInMonth > 0
@@ -78,9 +79,9 @@ export const BudgetForecastCard: React.FC<BudgetForecastCardProps> = ({ forecast
                 </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className={`grid grid-cols-1 ${compact ? '' : 'sm:grid-cols-3'} gap-2.5`}>
                 <div className="rounded-xl border border-bordure bg-surface-douce/60 px-3 py-2.5 flex flex-col gap-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-tiny uppercase tracking-wider font-semibold text-ink-400">
                             Revenus attendus
                         </span>

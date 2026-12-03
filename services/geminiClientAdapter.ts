@@ -126,6 +126,7 @@ interface GeminiResponsePayload {
     candidates?: Array<{
         content?: {
             parts?: Array<{
+                thought?: boolean;
                 text?: string;
                 functionCall?: { name: string; args?: Record<string, unknown> };
             }>;
@@ -549,6 +550,7 @@ async function appelerGeminiRest(
             if (Array.isArray(parts) && parts.length > 0) {
                 let toolIdx = 0;
                 for (const p of parts) {
+                    if (p.thought === true) continue;
                     if (typeof p.text === 'string') {
                         textParts.push(p.text);
                         contentBlocks.push({ type: 'text', text: p.text });
