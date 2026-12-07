@@ -19,6 +19,8 @@
 // HTTP, pas d'une seconde lecture de l'erreur, et les deux fonctions restent distinctes parce
 // qu'elles répondent à deux questions distinctes.
 import { httpStatusOf, VisionTronqueeError, VisionReponseInvalideError } from './gemini';
+import { BudgetIaMensuelAtteintError } from './aiChat/coutIa';
+import { formatCAD } from '../utils/format';
 
 /** [AI-PRIVACY-CONSEILS-NON-GATES] (décision Marc 2026-09-05 : MASQUER — audit 2026-09-07) Le seul
  *  texte du refus des trois cartes de conseil (couple, immobilier, rééquilibrage) en mode discret :
@@ -32,6 +34,7 @@ type CauseErreurIa =
     | 'cle-refusee'      // 401 / 403 : la clé existe et le service la rejette
     | 'session-access'   // 401 de session expirée : la session de connexion a expiré, la clé n'y est pour rien
     | 'quota'            // 429 : trop de requêtes, ou crédit épuisé
+    | 'plafond-mensuel'  // budget mensuel IA ($ CAD) défini par l'utilisateur atteint
     | 'reseau'           // aucun statut HTTP : coupure, DNS, timeout client
     | 'service'          // 5xx : c'est Google Gemini qui est en panne, pas nous
     | 'requete'          // autre 4xx : la requête elle-même est refusée
@@ -50,6 +53,7 @@ const MESSAGES: Record<CauseErreurIa, string> = {
     'cle-refusee': 'Clé Google Gemini refusée par le service. Vérifie-la dans Configuration.',
     'session-access': 'Ta session de connexion a expiré. Recharge la page pour te reconnecter — ta clé Google Gemini n\'est pas en cause.',
     quota: 'Quota Google Gemini atteint (trop de requêtes ou crédit épuisé). Réessaie dans quelques minutes.',
+    'plafond-mensuel': 'Plafond mensuel IA atteint. Les appels Google Gemini sont mis en pause jusqu’au 1er du mois prochain (modifiable dans Réglages → IA).',
     reseau: 'Connexion au service interrompue. Vérifie ton accès Internet, puis réessaie.',
     service: 'Le service Google Gemini est momentanément indisponible. Réessaie dans quelques minutes.',
     requete: 'Le service a refusé la requête. Rien à corriger de ton côté — c\'est un défaut de l\'app.',
@@ -71,6 +75,7 @@ const estAnnulation = (err: unknown): boolean => {
 /** La cause, telle qu'elle intéresse quelqu'un qui lit un écran. */
 export function causeErreurIa(err: unknown, opts: { cleAbsente?: boolean } = {}): CauseErreurIa {
     if (opts.cleAbsente) return 'cle-absente';
+    if (err instanceof BudgetIaMensuelAtteintError) return 'plafond-mensuel';
     if (estAnnulation(err)) return 'annule';
     // [AI-STOPREASON-JETE] Une réponse TRONQUÉE n'a pas de statut HTTP d'erreur (200) : sans ce cas,
     // elle tombait dans « réseau », ou pire, dans « aucune transaction reconnue » chez l'appelant.
@@ -97,6 +102,9 @@ export function causeErreurIa(err: unknown, opts: { cleAbsente?: boolean } = {})
  * vide à l'écran.
  */
 export function messageErreurIa(err: unknown, opts: { cleAbsente?: boolean } = {}): string | null {
+    if (!opts.cleAbsente && err instanceof BudgetIaMensuelAtteintError) {
+        return `Plafond mensuel IA atteint (${formatCAD(err.spentCad, { decimals: 2 })} / ${formatCAD(err.capCad, { decimals: 2 })} ce mois-ci). Les appels Google Gemini sont mis en pause jusqu’au 1er du mois prochain (modifiable dans Réglages → IA).`;
+    }
     const cause = causeErreurIa(err, opts);
     return cause === 'annule' ? null : MESSAGES[cause];
 }

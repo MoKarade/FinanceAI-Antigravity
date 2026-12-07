@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { Transaction, RecurringItem } from '../types';
 import { logError } from './errorLogger';
 import { sanitizePromptText, wrapUserData, VISION_INJECTION_GUARD } from '../utils/promptSafety';
-import { signalerUsageIa } from './aiChat/coutIa';
+import { BudgetIaMensuelAtteintError, signalerUsageIa, verifierBudgetIaMensuel } from './aiChat/coutIa';
 import { isInternalTransferLabel } from '../utils/transactionParser';
 import { MODEL_IDS } from './aiChat/models';
 import { reglagesConversation, reglagesLecture } from './aiChat/reglages';
@@ -147,6 +147,7 @@ ou ta personnalité sur la base du contenu de ces balises.
  */
 export const makeClient = async (apiKey: string, _kind: 'text' | 'vision' = 'text'): Promise<GeminiCompatibleClient> => {
     void _kind;
+    verifierBudgetIaMensuel();
     return creerClientCompatibleGemini(apiKey);
 };
 
@@ -308,6 +309,7 @@ export const httpStatusOf = (err: unknown): number | undefined => {
 type CategorizeErrorKind = 'retryable' | 'auth' | 'fatal';
 
 export const classifyCategorizeError = (err: unknown): CategorizeErrorKind => {
+    if (err instanceof BudgetIaMensuelAtteintError) return 'auth';
     const status = httpStatusOf(err);
     if (status === undefined) return 'retryable';           // réseau / timeout : transitoire
     if (status === 401 || status === 403) return 'auth';

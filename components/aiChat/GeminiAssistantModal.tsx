@@ -14,6 +14,10 @@ import { Icon } from '../ui/Icon';
 import { useFinanceStore } from '../../store/useFinanceStore';
 import { saveApiKeys } from '../../services/secureKeyStore';
 import { MESSAGE_IA_MODE_DISCRET, causeErreurIa, messageErreurIa } from '../../services/messageErreurIa';
+import { BudgetIaMensuelAtteintError, calculerEtatBudgetIaMensuel } from '../../services/aiChat/coutIa';
+import { DEFAULT_FX_RATES } from '../../constants';
+import { formatCAD } from '../../utils/format';
+import { PrivateAmount } from '../ui/PrivateAmount';
 import {
     cleGemini,
     decouperAvisHonnete,
@@ -73,7 +77,11 @@ const estAnnulation = (err: unknown): boolean => err instanceof Error && err.nam
 export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOpen, onClose, initialQuery = '', depotInjecte }) => {
     const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
     const aiChatModel = useFinanceStore((s) => s.aiChatModel);
+    const aiChatCostUsdByDay = useFinanceStore((s) => s.aiChatCostUsdByDay);
+    const aiMonthlyBudgetCapCad = useFinanceStore((s) => s.aiMonthlyBudgetCapCad);
+    const usdRate = useFinanceStore((s) => s.fxRates?.USD ?? DEFAULT_FX_RATES.USD);
     const apiKeyGemini = useFinanceStore((s) => cleGemini(s));
+    const etatBudgetIa = calculerEtatBudgetIaMensuel(aiChatCostUsdByDay, aiMonthlyBudgetCapCad, usdRate);
     const updateApiKeys = useFinanceStore((s) => s.updateApiKeys);
     const setAppState = useFinanceStore((s) => s.setAppState);
     const setActiveTab = useFinanceStore((s) => s.setActiveTab);
@@ -194,6 +202,18 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
         const question = texte.trim();
         if (!question || enCours) return;
         if (isPrivacyMode) { setAlerte(MESSAGE_IA_MODE_DISCRET); return; }
+        if (cleConfiguree && etatBudgetIa.exceeded) {
+            setAlerte(
+                messageErreurIa(
+                    new BudgetIaMensuelAtteintError(
+                        etatBudgetIa.spentCad,
+                        etatBudgetIa.capCad,
+                        etatBudgetIa.monthKey,
+                    ),
+                ),
+            );
+            return;
+        }
         setAlerte(null);
         const msgUtilisateur: MessageConversation = { id: nouvelId(), role: 'utilisateur', texte: question, horodatage: new Date().toISOString() };
         const base: Conversation = {
@@ -449,6 +469,25 @@ export const GeminiAssistantModal: React.FC<GeminiAssistantModalProps> = ({ isOp
                                 <Icon name="link" size={12} aria-hidden="true" />
                                 <span>{cleConfiguree ? 'Clé API active' : 'Entrer ma clé API'}</span>
                             </button>
+                            {cleConfiguree && (
+                                <button
+                                    type="button"
+                                    onClick={() => { onClose(); navigateWithFocus(Tab.SETTINGS, 'apiKeys-budget-ia'); }}
+                                    title="Consommation IA du mois et plafond mensuel (Réglages)"
+                                    aria-label="Gérer le plafond IA mensuel"
+                                    className={`touch-target px-2.5 rounded-full text-[11px] font-mono font-semibold border focus-ring inline-flex items-center gap-1 ${
+                                        etatBudgetIa.exceeded
+                                            ? 'bg-erreur-fond text-erreur-texte border-erreur-texte/30'
+                                            : etatBudgetIa.pctUsed >= 80
+                                                ? 'bg-alerte-fond text-alerte-texte border-alerte-texte/30'
+                                                : 'bg-surface-douce text-ink-200 border-bordure hover:text-ink-50'
+                                    }`}
+                                >
+                                    <PrivateAmount>{formatCAD(etatBudgetIa.spentCad, { decimals: 2 })}</PrivateAmount>
+                                    <span aria-hidden="true">/</span>
+                                    <PrivateAmount>{formatCAD(etatBudgetIa.capCad, { decimals: 2 })}</PrivateAmount>
+                                </button>
+                            )}
                             <div role="group" aria-label="Modèle Gemini" className="inline-flex items-center gap-1">
                                 {AI_CHAT_MODELS.map((m) => (
                                     <button

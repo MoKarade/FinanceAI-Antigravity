@@ -1213,6 +1213,8 @@ export interface AppState {
   aiChatCostUsdTotal?: number;
   /** Coût API journalier du chat en USD par date `YYYY-MM-DD` (America/Toronto). ADDITIF optionnel. */
   aiChatCostUsdByDay?: Record<string, number>;
+  /** Plafond mensuel maximal de dépense Google Gemini (en $ CAD, défaut 5 $). ADDITIF optionnel. */
+  aiMonthlyBudgetCapCad?: number;
   // W5.x — Nouveaux containers
   insurancePolicies?: InsurancePolicy[];
   rentalProperties?: RentalProperty[];

@@ -19,7 +19,7 @@ import { assetValueCad } from '../portfolio';
 import { formatCAD } from '../../utils/format';
 import { calculateFiscalReport } from '../../utils/tax';
 import { MESSAGE_IA_MODE_DISCRET } from '../messageErreurIa';
-import { signalerUsageIa } from '../aiChat/coutIa';
+import { signalerUsageIa, verifierBudgetIaMensuel } from '../aiChat/coutIa';
 import { MODEL_IDS } from '../aiChat/models';
 import {
     buildGeminiModelCandidates,
@@ -741,6 +741,7 @@ function createGeminiCommitteeRunner(apiKey: string): CommitteeAgentRunner {
         if (req.signal?.aborted) {
             throw req.signal.reason ?? new DOMException('Aborted', 'AbortError');
         }
+        verifierBudgetIaMensuel();
         const ai = await createLazyGoogleGenAI(cleanKey);
 
         const invokeOnce = async (modelId: string, withSearch: boolean): Promise<CommitteeAgentCallResponse> => {

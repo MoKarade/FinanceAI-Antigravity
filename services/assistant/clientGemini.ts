@@ -8,7 +8,7 @@
 // Coût : chaque réponse payée est signalée au compteur unique (`signalerUsageIa`).
 
 import type { Content } from '@google/genai';
-import { signalerUsageIa } from '../aiChat/coutIa';
+import { BudgetIaMensuelAtteintError, signalerUsageIa, verifierBudgetIaMensuel } from '../aiChat/coutIa';
 import {
     buildGeminiModelCandidates,
     cleanGeminiApiKey,
@@ -48,6 +48,7 @@ export function creerClientGemini(apiKey: string): ClientGemini {
     if (!cle) throw new Error('Clé API Google Gemini manquante.');
     return {
         async generer(req: RequeteGemini): Promise<ReponseGemini> {
+            verifierBudgetIaMensuel();
             const ai = await createLazyGoogleGenAI(cle);
 
             const appeler = async (modele: string, outils: DeclarationOutil[]): Promise<ReponseGemini> => {
@@ -77,7 +78,7 @@ export function creerClientGemini(apiKey: string): ClientGemini {
             try {
                 return await appeler(req.modele, req.outils);
             } catch (err) {
-                if (req.signal?.aborted || isGeminiAuthError(err)) throw err;
+                if (req.signal?.aborted || isGeminiAuthError(err) || err instanceof BudgetIaMensuelAtteintError) throw err;
                 derniereErreur = err;
             }
 
@@ -85,7 +86,7 @@ export function creerClientGemini(apiKey: string): ClientGemini {
                 try {
                     return await appeler(modele, outilsEssentiels);
                 } catch (err) {
-                    if (req.signal?.aborted || isGeminiAuthError(err)) throw err;
+                    if (req.signal?.aborted || isGeminiAuthError(err) || err instanceof BudgetIaMensuelAtteintError) throw err;
                     derniereErreur = err;
                 }
             }
@@ -94,7 +95,7 @@ export function creerClientGemini(apiKey: string): ClientGemini {
                 try {
                     return await appeler(modele, []);
                 } catch (err) {
-                    if (req.signal?.aborted || isGeminiAuthError(err)) throw err;
+                    if (req.signal?.aborted || isGeminiAuthError(err) || err instanceof BudgetIaMensuelAtteintError) throw err;
                     derniereErreur = err;
                 }
             }

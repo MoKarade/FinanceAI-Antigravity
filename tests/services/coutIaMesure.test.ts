@@ -25,7 +25,15 @@ vi.mock('../../services/geminiClientAdapter', () => ({
     }),
 }));
 
-import { brancherCoutIa, signalerUsageIa, usageDepuisSdk } from '../../services/aiChat/coutIa';
+import {
+    BudgetIaMensuelAtteintError,
+    DEFAULT_AI_MONTHLY_CAP_CAD,
+    brancherCoutIa,
+    calculerEtatBudgetIaMensuel,
+    moisCourantToronto,
+    signalerUsageIa,
+    usageDepuisSdk,
+} from '../../services/aiChat/coutIa';
 import { chat } from '../../services/gemini';
 import { useFinanceStore } from '../../store/useFinanceStore';
 
@@ -136,5 +144,55 @@ describe('garde — chaque site SDK de services/gemini.ts signale son usage', ()
 
     it('autant de signalements que de sites : un nouveau site muet rougit', () => {
         expect(signalements).toBe(sitesSdk);
+    });
+});
+
+describe('plafond mensuel IA (5 $ CAD par défaut)', () => {
+    it('additionne uniquement les dépenses du mois courant en CAD et déclenche exceeded à 5 $', () => {
+        expect(DEFAULT_AI_MONTHLY_CAP_CAD).toBe(5);
+        const now = new Date('2026-12-07T15:00:00Z');
+        const moisActuel = moisCourantToronto(now);
+        const byDay = {
+            '2026-11-28': 99,
+            [`${moisActuel}-01`]: 2.0,
+            [`${moisActuel}-05`]: 1.8,
+        };
+        const etat = calculerEtatBudgetIaMensuel(byDay, undefined, 1.38, now);
+        expect(etat.spentUsd).toBeCloseTo(3.8, 6);
+        expect(etat.spentCad).toBeCloseTo(5.244, 4);
+        expect(etat.capCad).toBe(5);
+        expect(etat.exceeded).toBe(true);
+        expect(etat.remainingCad).toBe(0);
+
+        const etatAvecCapHaut = calculerEtatBudgetIaMensuel(byDay, 10, 1.38, now);
+        expect(etatAvecCapHaut.exceeded).toBe(false);
+        expect(etatAvecCapHaut.remainingCad).toBeCloseTo(4.756, 3);
+
+        const etatCapZero = calculerEtatBudgetIaMensuel({}, 0, 1.38, now);
+        expect(etatCapZero.exceeded).toBe(true);
+    });
+
+    it('chat() lève BudgetIaMensuelAtteintError avant d’appeler le SDK si 5 $ CAD atteints ce mois-ci', async () => {
+        sdk.create.mockReset();
+        sdk.create.mockResolvedValue({
+            content: [{ type: 'text', text: 'ok' }],
+            usage: { input_tokens: 100, output_tokens: 20 },
+        });
+        const moisActuel = moisCourantToronto();
+        useFinanceStore.getState().setAppState({
+            aiMonthlyBudgetCapCad: 5,
+            fxRates: { USD: 1.4, EUR: 1.5, CAD: 1 },
+            aiChatCostUsdByDay: { [`${moisActuel}-02`]: 4.0 }, // 4,00 USD × 1,4 = 5,60 CAD ≥ 5 CAD
+        });
+
+        await expect(chat([{ role: 'user', content: 'salut' }], 'AIzaTestKey')).rejects.toBeInstanceOf(
+            BudgetIaMensuelAtteintError,
+        );
+        expect(sdk.create).not.toHaveBeenCalled();
+
+        // Relever le plafond débloque immédiatement
+        useFinanceStore.getState().setAppState({ aiMonthlyBudgetCapCad: 10 });
+        await expect(chat([{ role: 'user', content: 'salut' }], 'AIzaTestKey')).resolves.toBe('ok');
+        expect(sdk.create).toHaveBeenCalledTimes(1);
     });
 });

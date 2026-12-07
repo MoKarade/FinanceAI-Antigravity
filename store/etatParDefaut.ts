@@ -9,6 +9,7 @@ import { logError } from '../services/errorLogger';
 import { loadLegacyHealthWeights } from '../utils/healthWeights';
 import { calculateGrossFromNet } from '../utils/tax';
 import { DEFAULT_AI_CHAT_MODEL } from '../services/aiChat/models';
+import { DEFAULT_AI_MONTHLY_CAP_CAD } from '../services/aiChat/coutIa';
 import { STORAGE_KEYS } from '../utils/storageKeys';
 
 const safeRandomId = (): string => {
@@ -107,6 +108,7 @@ export const DEFAULT_APP_STATE: AppState = {
     aiChatModel: DEFAULT_AI_CHAT_MODEL,
     aiChatCostUsdTotal: 0,
     aiChatCostUsdByDay: {},
+    aiMonthlyBudgetCapCad: DEFAULT_AI_MONTHLY_CAP_CAD,
     // W5.x — Nouveaux containers (vide par défaut)
     insurancePolicies: [],
     rentalProperties: [],
@@ -292,6 +294,7 @@ export const getInitialStateWithMigration = (): AppState => {
             aiChatModel: DEFAULT_AI_CHAT_MODEL,
             aiChatCostUsdTotal: 0,
             aiChatCostUsdByDay: {},
+            aiMonthlyBudgetCapCad: DEFAULT_AI_MONTHLY_CAP_CAD,
             // FIX agents (HIGH code-reviewer): defaults manquants dans le retour de migration
             insurancePolicies: (() => { try { const r = localStorage.getItem('app_insurance_policies'); return r ? JSON.parse(r) : []; } catch (e) { logError({ source: 'storage', severity: 'warning', message: 'Migration store : parse localStorage échoué (champ ignoré, défaut appliqué)', error: e }); return []; } })(),
             rentalProperties: (() => { try { const r = localStorage.getItem('app_rental_properties'); return r ? JSON.parse(r) : []; } catch (e) { logError({ source: 'storage', severity: 'warning', message: 'Migration store : parse localStorage échoué (champ ignoré, défaut appliqué)', error: e }); return []; } })(),

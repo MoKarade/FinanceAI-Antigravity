@@ -84,6 +84,7 @@ export const BackupSchema = z.object({
   aiChatModel: z.string().optional(),
   aiChatCostUsdTotal: z.number().finite().optional(),
   aiChatCostUsdByDay: z.record(z.string(), z.number().finite()).optional(),
+  aiMonthlyBudgetCapCad: z.number().finite().min(0).optional(),
   // S-E : pas de .passthrough() — les clés inconnues sont écartées (strip) au lieu
   // d'être propagées. doRestore ne lit que des clés connues → aucun impact
   // fonctionnel ; on évite de conserver du contenu non validé en mémoire.

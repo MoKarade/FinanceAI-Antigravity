@@ -80,6 +80,7 @@ export const PERSISTED_WORKSPACE_KEYS = [
     'aiChatModel',
     'aiChatCostUsdTotal',
     'aiChatCostUsdByDay',
+    'aiMonthlyBudgetCapCad',
     'insurancePolicies',
     'rentalProperties',
     'privateBusinesses',

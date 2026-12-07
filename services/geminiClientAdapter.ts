@@ -15,6 +15,7 @@ import {
     cleanGeminiApiKey,
     isGeminiAuthHttpError,
 } from './aiChat/geminiCore';
+import { verifierBudgetIaMensuel } from './aiChat/coutIa';
 
 type _GeminiOfficialResponse = GenerateContentResponse;
 
@@ -452,6 +453,7 @@ async function appelerGeminiRest(
     if (signal?.aborted) {
         throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     }
+    verifierBudgetIaMensuel();
 
     const cleanKey = cleanGeminiApiKey(apiKey);
     const primaryModel = resoudreModeleGemini(params.model);

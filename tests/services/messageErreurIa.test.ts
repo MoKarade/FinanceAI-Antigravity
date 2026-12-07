@@ -5,6 +5,7 @@
 // et un diagnostic faux coûte plus qu'un diagnostic absent.
 import { describe, it, expect } from 'vitest';
 import { causeErreurIa, messageErreurIa, MARQUEUR_SESSION_ACCESS } from '../../services/messageErreurIa';
+import { BudgetIaMensuelAtteintError } from '../../services/aiChat/coutIa';
 
 /** Une erreur HTTP de l'API Google Gemini porte son statut sur `.status`. */
 const erreurHttp = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
@@ -82,5 +83,17 @@ describe('[SESSION-AUTH] une session expirée n\'accuse PAS la clé Google Gemin
         expect(causeErreurIa(erreurHttp(401))).toBe('cle-refusee');
         expect(messageErreurIa(mur)).toContain('Recharge la page');
         expect(messageErreurIa(mur)).not.toContain('Vérifie-la');
+    });
+});
+
+describe('[PLAFOND-IA-MENSUEL] plafond mensuel atteint n’accuse PAS la clé API', () => {
+    it('classe BudgetIaMensuelAtteintError en « plafond-mensuel » et affiche le cumul / plafond', () => {
+        const err = new BudgetIaMensuelAtteintError(5.12, 5.0, '2026-12');
+        expect(causeErreurIa(err)).toBe('plafond-mensuel');
+        const msg = messageErreurIa(err) ?? '';
+        expect(msg).toMatch(/Plafond mensuel IA atteint/i);
+        expect(msg.replace(/\u00a0/g, ' ')).toContain('5,12 $');
+        expect(msg.replace(/\u00a0/g, ' ')).toContain('5,00 $');
+        expect(msg).not.toMatch(/clé/i);
     });
 });

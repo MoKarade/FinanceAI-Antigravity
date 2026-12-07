@@ -5,8 +5,14 @@
 import React, { useState } from 'react';
 import { Card } from '../../ui/Card';
 import { CollapsibleSection } from '../../ui/CollapsibleSection';
+import { PrivateAmount } from '../../ui/PrivateAmount';
+import { PrivateNumberInput } from '../../ui/PrivateNumberInput';
+import { DEFAULT_FX_RATES } from '../../../constants';
 import { MODEL_IDS, modelLabelFromId } from '../../../services/aiChat/models';
+import { calculerEtatBudgetIaMensuel } from '../../../services/aiChat/coutIa';
 import { testerCleApiGemini, type TestCleGeminiResult } from '../../../services/geminiClientAdapter';
+import { useFinanceStore } from '../../../store/useFinanceStore';
+import { formatCAD } from '../../../utils/format';
 import type { AppState } from '../../../types';
 
 interface IntegrationsSectionProps {
@@ -18,8 +24,22 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({ apiKey
   const [afficherCle, setAfficherCle] = useState(false);
   const [testEnCours, setTestEnCours] = useState(false);
   const [resultatTest, setResultatTest] = useState<TestCleGeminiResult | null>(null);
+  const [draftCap, setDraftCap] = useState<string | null>(null);
+
+  const isPrivacyMode = useFinanceStore((s) => s.isPrivacyMode);
+  const aiChatCostUsdByDay = useFinanceStore((s) => s.aiChatCostUsdByDay);
+  const aiMonthlyBudgetCapCad = useFinanceStore((s) => s.aiMonthlyBudgetCapCad);
+  const usdRate = useFinanceStore((s) => s.fxRates?.USD ?? DEFAULT_FX_RATES.USD);
+  const setAppState = useFinanceStore((s) => s.setAppState);
+  const etatBudgetIa = calculerEtatBudgetIaMensuel(aiChatCostUsdByDay, aiMonthlyBudgetCapCad, usdRate);
+
   const cleIa = (apiKeys?.gemini || '').replace(/^["'\s]+|["'\s]+$/g, '');
   const formatValide = cleIa.startsWith('AIza') && cleIa.length >= 20;
+
+  const commitCap = (rawVal: number) => {
+    if (!Number.isFinite(rawVal) || rawVal < 0) return;
+    setAppState({ aiMonthlyBudgetCapCad: Math.round(rawVal * 100) / 100 });
+  };
 
   const lancerTestCle = async () => {
     if (!cleIa || testEnCours) return;
@@ -138,6 +158,119 @@ export const IntegrationsSection: React.FC<IntegrationsSectionProps> = ({ apiKey
         </CollapsibleSection>
       </div>
     </Card>
+
+    <div data-focus-section="apiKeys-budget-ia">
+      <Card title="Budget IA mensuel">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-body text-ink-200">
+              Dépensé ce mois-ci :{' '}
+              <span className="font-mono font-semibold text-ink-50">
+                <PrivateAmount>{formatCAD(etatBudgetIa.spentCad, { decimals: 2 })}</PrivateAmount>
+                {' / '}
+                <PrivateAmount>{formatCAD(etatBudgetIa.capCad, { decimals: 2 })}</PrivateAmount>
+              </span>
+            </div>
+            <span
+              className={`inline-flex items-center px-2.5 py-1 rounded-full border text-tiny font-semibold ${
+                etatBudgetIa.exceeded
+                  ? 'border-erreur-texte/30 bg-erreur-fond text-erreur-texte'
+                  : etatBudgetIa.pctUsed >= 80
+                    ? 'border-alerte-texte/30 bg-alerte-fond text-alerte-texte'
+                    : 'border-succes-texte/30 bg-succes-fond text-succes-texte'
+              }`}
+            >
+              {etatBudgetIa.exceeded
+                ? 'Plafond atteint'
+                : etatBudgetIa.pctUsed >= 80
+                  ? 'Presque atteint'
+                  : 'Actif'}
+            </span>
+          </div>
+
+          <div
+            className="h-2.5 w-full rounded-full bg-surface-douce border border-bordure overflow-hidden"
+            aria-hidden="true"
+          >
+            <div
+              className={`h-full rounded-full transition-[width] ${
+                etatBudgetIa.exceeded
+                  ? 'bg-erreur-texte'
+                  : etatBudgetIa.pctUsed >= 80
+                    ? 'bg-alerte-texte'
+                    : 'bg-repere'
+              }`}
+              style={{ width: `${isPrivacyMode ? 0 : etatBudgetIa.pctUsed}%` }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-end gap-3">
+            <label htmlFor="ai-monthly-cap-cad" className="flex flex-col gap-1 min-w-[180px] flex-1">
+              <span className="text-meta text-ink-300">Plafond mensuel ($ CAD)</span>
+              <PrivateNumberInput
+                id="ai-monthly-cap-cad"
+                type="number"
+                min={0}
+                step={1}
+                aria-label="Plafond mensuel IA ($ CAD)"
+                value={draftCap !== null ? draftCap : String(etatBudgetIa.capCad)}
+                onFocus={() => setDraftCap(String(etatBudgetIa.capCad))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setDraftCap(raw);
+                  if (raw.trim() === '') return;
+                  const n = parseFloat(raw);
+                  if (Number.isFinite(n) && n >= 0) commitCap(n);
+                }}
+                onBlur={() => {
+                  if (draftCap !== null) {
+                    const n = parseFloat(draftCap);
+                    commitCap(Number.isFinite(n) && n >= 0 ? n : 0);
+                    setDraftCap(null);
+                  }
+                }}
+                className="touch-target min-h-11 bg-fond border border-bordure rounded-lg px-3 py-2 text-body text-ink-50 font-mono focus-ring"
+              />
+            </label>
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Raccourcis de plafond IA">
+              {[2, 5, 10].map((preset) => {
+                const actif = Math.abs(etatBudgetIa.capCad - preset) < 0.01;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={actif}
+                    onClick={() => {
+                      setDraftCap(null);
+                      commitCap(preset);
+                    }}
+                    className={`touch-target min-h-11 px-3.5 rounded-lg border text-meta font-semibold focus-ring cursor-pointer ${
+                      actif
+                        ? 'bg-repere-fond text-repere border-bordure-lien'
+                        : 'bg-surface-douce text-ink-200 border-bordure hover:text-ink-50'
+                    }`}
+                  >
+                    {preset} $
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <p className="text-meta text-ink-400">
+            L&apos;app bloque automatiquement les nouveaux appels Google Gemini dès ce montant atteint (remise à zéro le 1er de chaque mois). Pour une limite stricte côté Google, tu peux aussi configurer une alerte de budget dans{' '}
+            <a
+              href="https://console.cloud.google.com/billing"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="touch-target min-h-11 inline-flex items-center text-repere underline focus-ring rounded-sm"
+            >
+              Google Cloud Billing
+            </a>.
+          </p>
+        </div>
+      </Card>
+    </div>
     </div>
   );
 };

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { Tab, type AppState } from '../types';
-import { INITIAL_CHILD_GOAL } from '../constants';
+import { INITIAL_CHILD_GOAL, DEFAULT_FX_RATES } from '../constants';
 import { unlimitedStateStorage } from '../services/unlimitedStateStorage';
 import { saveLockedProjection, clearLockedProjection } from '../services/lockedProjectionStore';
 import { logError } from '../services/errorLogger';
@@ -11,7 +11,7 @@ import { initialState } from './etatParDefaut';
 import { migratePersistedState } from './migrationsPersistees';
 import { fusionnerEtatPersiste, surRehydratation, extrairePersistable } from './optionsPersistance';
 import { champsFxApres } from '../services/fx/ecritureFx';
-import { brancherCoutIa } from '../services/aiChat/coutIa';
+import { brancherCoutIa, brancherGardeBudgetIa, calculerEtatBudgetIaMensuel } from '../services/aiChat/coutIa';
 import type { FinanceState } from './types';
 export type { FinanceState, PendingFocus, ProjectionStatus, GrandCalculStatus } from './types';
 
@@ -182,4 +182,13 @@ brancherCoutIa((coutUsd) => {
         aiChatCostUsdTotal: (s.aiChatCostUsdTotal ?? 0) + coutUsd,
         aiChatCostUsdByDay: nextByDay,
     });
+});
+
+brancherGardeBudgetIa(() => {
+    const s = useFinanceStore.getState();
+    return calculerEtatBudgetIaMensuel(
+        s.aiChatCostUsdByDay,
+        s.aiMonthlyBudgetCapCad,
+        s.fxRates?.USD ?? DEFAULT_FX_RATES.USD,
+    );
 });

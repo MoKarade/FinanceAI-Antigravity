@@ -316,6 +316,7 @@ export const TRANCHES_EXCLUES: Record<string, string> = {
     activeAiConversationId: 'historique de l\'ancien chat',
     aiChatCostUsdTotal: 'compteur de coût IA, écrit par le seul point de contact SDK',
     aiChatCostUsdByDay: 'répartition journalière du coût IA (YYYY-MM-DD, America/Toronto)',
+    aiMonthlyBudgetCapCad: 'plafond mensuel de dépense IA (CAD), réglé par l\'utilisateur dans Réglages',
     aiChatModel: 'réglage du modèle, piloté par le sélecteur du panneau de l\'assistant',
     // Documents : métadonnées de fichiers stockés à part (un ajout sans octets créerait une pièce fantôme).
     documents: 'métadonnées de pièces jointes dont les octets vivent ailleurs',

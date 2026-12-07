@@ -8,6 +8,7 @@
 
 import type { AppState } from '../../types';
 import { DEFAULT_AI_CHAT_MODEL } from '../aiChat/models';
+import { DEFAULT_AI_MONTHLY_CAP_CAD } from '../aiChat/coutIa';
 import {
     INITIAL_BUDGET,
     INITIAL_CONFIG,
@@ -64,6 +65,7 @@ export function buildDefaultAppState(): AppState {
         aiChatModel: DEFAULT_AI_CHAT_MODEL,
         aiChatCostUsdTotal: 0,
         aiChatCostUsdByDay: {},
+        aiMonthlyBudgetCapCad: DEFAULT_AI_MONTHLY_CAP_CAD,
         insurancePolicies: [],
         rentalProperties: [],
         privateBusinesses: [],
