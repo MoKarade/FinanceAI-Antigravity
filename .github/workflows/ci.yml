@@ -46,7 +46,7 @@ jobs:
       # [S5-CI-ALLEGEE] package-lock.json EST commité : cache npm + `npm ci` (installation exacte du
       # lockfile, plus rapide et reproductible) au lieu de `npm install` (qui re-résolvait les versions).
       - name: Setup Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           # Robot du PC (dépôt privé) : ~/.npm y persiste déjà ; restaurer un cache de ~1,4 Go à chaque job coûtait ~80 s (FinanceAI#1305).
@@ -87,7 +87,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: ${{ (github.event.repository.private == false && 'npm') || '' }}
@@ -165,7 +165,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: ${{ (github.event.repository.private == false && 'npm') || '' }}
@@ -197,7 +197,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: ${{ (github.event.repository.private == false && 'npm') || '' }}
@@ -232,7 +232,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: ${{ (github.event.repository.private == false && 'npm') || '' }}
@@ -327,7 +327,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Node 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: ${{ (github.event.repository.private == false && 'npm') || '' }}
