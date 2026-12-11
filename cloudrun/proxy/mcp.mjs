@@ -626,10 +626,40 @@ async function executerOutilFinance(name, args, ctx) {
             };
 
             if (transactionsSharded) {
-                const mData = await monthContext.loadMonth(monthKey);
-                const res = applyToList(mData.transactions);
-                await monthContext.saveMonth(monthKey, res.nextList, mData.updateTime);
-                return { action, storage: 'sharded', monthKey, item: res.item };
+                if (action === 'create') {
+                    const mData = await monthContext.loadMonth(monthKey);
+                    const res = applyToList(mData.transactions);
+                    await monthContext.saveMonth(monthKey, res.nextList, mData.updateTime);
+                    return { action, storage: 'sharded', monthKey, item: res.item };
+                }
+                const targetId = String(args?.id ?? '');
+                if (!targetId) throw new Error('id requis.');
+                const keys = [];
+                if (typeof args?.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(args.date.trim())) {
+                    keys.push(monthKey);
+                }
+                if (typeof monthContext.listMonthKeys === 'function') {
+                    for (const k of await monthContext.listMonthKeys()) {
+                        if (!keys.includes(k)) keys.push(k);
+                    }
+                } else if (!keys.includes(monthKey)) {
+                    keys.push(monthKey);
+                }
+                for (const k of keys) {
+                    const mData = await monthContext.loadMonth(k);
+                    if (!mData.exists) continue;
+                    if (mData.transactions.some((t) => String(t?.id ?? '') === targetId)) {
+                        const res = applyToList(mData.transactions);
+                        await monthContext.saveMonth(k, res.nextList, mData.updateTime);
+                        return { action, storage: 'sharded', monthKey: k, item: res.item };
+                    }
+                }
+                if (Array.isArray(stateObj.transactions) && stateObj.transactions.some((t) => String(t?.id ?? '') === targetId)) {
+                    const res = applyToList(stateObj.transactions);
+                    stateObj.transactions = res.nextList;
+                    return { action, storage: 'workspace', item: res.item };
+                }
+                throw new Error(`Transaction introuvable (${targetId}).`);
             }
             const res = applyToList(stateObj.transactions);
             stateObj.transactions = res.nextList;
@@ -648,18 +678,33 @@ async function executerOutilFinance(name, args, ctx) {
         }
         return await ctx.mutateWorkspace(async ({ stateObj }) => {
             if (target === 'budget') {
-                const cat = String(args?.category ?? args?.name ?? '').trim();
-                if (!cat) throw new Error('category requis.');
+                const lookupId = args?.id ? String(args.id).trim() : '';
+                const cat = String(args?.category ?? args?.name ?? lookupId).trim();
+                if (!cat) throw new Error('category ou name requis.');
                 const list = Array.isArray(stateObj.budgetItems) ? [...stateObj.budgetItems] : [];
-                const idx = list.findIndex((b) => String(b?.category ?? '').toLowerCase() === cat.toLowerCase());
+                const idx = list.findIndex(
+                    (b) =>
+                        (lookupId && String(b?.id ?? '').trim() === lookupId) ||
+                        String(b?.name ?? b?.category ?? '').trim().toLowerCase() === cat.toLowerCase(),
+                );
                 if (action === 'delete') {
-                    if (idx >= 0) list.splice(idx, 1);
+                    const removed = idx >= 0 ? list.splice(idx, 1)[0] : null;
                     stateObj.budgetItems = list;
-                    return { target, action, category: cat };
+                    return { target, action, category: cat, deleted: Boolean(removed) };
                 }
                 const targetVal = Number(args?.monthlyTarget ?? args?.amount);
                 if (!Number.isFinite(targetVal) || targetVal < 0) throw new Error('monthlyTarget positif requis.');
-                const item = { ...(idx >= 0 ? list[idx] : {}), category: cat, target: targetVal, monthlyTarget: targetVal };
+                const existing = idx >= 0 ? list[idx] : null;
+                const item = {
+                    ...(existing ?? {}),
+                    id: existing?.id ?? (lookupId || `cat_${Date.now()}`),
+                    name: String(args?.name ?? args?.category ?? existing?.name ?? cat).trim(),
+                    target: targetVal,
+                    frequency:
+                        typeof args?.frequency === 'string' && args.frequency.trim()
+                            ? args.frequency.trim()
+                            : (existing?.frequency ?? 'Monthly'),
+                };
                 if (idx >= 0) list[idx] = item;
                 else list.push(item);
                 stateObj.budgetItems = list;

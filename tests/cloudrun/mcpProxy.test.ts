@@ -411,13 +411,114 @@ describe('FinanceAI Streamable HTTP MCP & OAuth 2.1', () => {
         );
         expect(rMut.status).toBe(200);
         const mutBody = JSON.parse((await rMut.json()).result.content[0].text);
-        expect(mutBody.result.item.monthlyTarget).toBe(350);
+        expect(mutBody.result.item.name).toBe('Transport');
+        expect(mutBody.result.item.target).toBe(350);
         expect(lastPatchUrl).toContain('currentDocument.updateTime=');
         const packedRaw = lastPatchBody.fields.statePayload.mapValue.fields.jsonChunks.arrayValue.values
             .map((v) => v.stringValue)
             .join('');
         const repacked = JSON.parse(packedRaw);
         expect(repacked.apiKeys).toBeUndefined();
-        expect(repacked.budgetItems.some((b) => b.category === 'Transport' && b.monthlyTarget === 350)).toBe(true);
+        expect(repacked.budgetItems.some((b) => b.name === 'Transport' && b.target === 350)).toBe(true);
+    });
+
+    it('met à jour une transaction sharded dans un autre mois même sans date fournie', async () => {
+        const month2026_11 = JSON.stringify([
+            { id: 'tx_nov_1', date: '2026-11-18', payee: 'STM', amount: -36.5, category: 'Transport', isVerified: false },
+        ]);
+        const stateJson = JSON.stringify({
+            budgetItems: [{ id: 'cat_1', name: 'Abonnements', target: 500, frequency: 'Monthly' }],
+        });
+        const wDoc = {
+            updateTime: '2027-01-15T18:00:00Z',
+            fields: {
+                statePayload: {
+                    mapValue: {
+                        fields: {
+                            _packedFormat: { stringValue: 'json_v1' },
+                            transactionsSharded: { booleanValue: true },
+                            jsonChunks: { arrayValue: { values: [{ stringValue: stateJson }] } },
+                        },
+                    },
+                },
+            },
+        };
+        let patchedMonthUrl = '';
+        let patchedMonthTxs = null;
+        const fetchSharded = async (url, init) => {
+            const u = String(url);
+            if (u.includes('metadata.google.internal')) {
+                return new Response(JSON.stringify({ access_token: 'adc-tok', expires_in: 600 }), { status: 200 });
+            }
+            if (u.includes(':runQuery')) {
+                return new Response(JSON.stringify([{ document: { name: 'users/u1', fields: { uid: { stringValue: 'u1' } } } }]), { status: 200 });
+            }
+            if (u.includes('/transactionMonths/2026-11')) {
+                if (init?.method === 'PATCH') {
+                    patchedMonthUrl = u;
+                    const body = JSON.parse(String(init.body));
+                    const raw = body.fields.jsonChunks.arrayValue.values.map((v) => v.stringValue).join('');
+                    patchedMonthTxs = JSON.parse(raw);
+                    return new Response(JSON.stringify({ updateTime: '2027-01-16T01:00:00Z' }), { status: 200 });
+                }
+                return new Response(
+                    JSON.stringify({
+                        updateTime: '2026-11-20T00:00:00Z',
+                        fields: { jsonChunks: { arrayValue: { values: [{ stringValue: month2026_11 }] } } },
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (u.includes('/transactionMonths?')) {
+                return new Response(
+                    JSON.stringify({
+                        documents: [
+                            { name: 'projects/p/databases/d/documents/workspaces/u1/transactionMonths/2027-01', fields: { month: { stringValue: '2027-01' } } },
+                            { name: 'projects/p/databases/d/documents/workspaces/u1/transactionMonths/2026-11', fields: { month: { stringValue: '2026-11' } } },
+                        ],
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (u.includes('/transactionMonths/2027-01')) {
+                return new Response(
+                    JSON.stringify({
+                        updateTime: '2027-01-15T00:00:00Z',
+                        fields: { jsonChunks: { arrayValue: { values: [{ stringValue: '[]' }] } } },
+                    }),
+                    { status: 200 },
+                );
+            }
+            if (u.includes('/workspaces/u1')) {
+                if (init?.method === 'PATCH') {
+                    return new Response(JSON.stringify({ updateTime: '2027-01-16T01:00:01Z' }), { status: 200 });
+                }
+                return new Response(JSON.stringify(wDoc), { status: 200 });
+            }
+            return new Response('{}', { status: 404 });
+        };
+
+        const rUpd = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 9,
+                    method: 'tools/call',
+                    params: {
+                        name: 'financeai_manage_transaction',
+                        arguments: { action: 'update', id: 'tx_nov_1', isVerified: true, note: 'Validé' },
+                    },
+                }),
+            }),
+            { ...BASE_OPTS, fetchImpl: fetchSharded },
+        );
+        expect(rUpd.status).toBe(200);
+        const body = JSON.parse((await rUpd.json()).result.content[0].text);
+        expect(body.result.monthKey).toBe('2026-11');
+        expect(patchedMonthUrl).toContain('/transactionMonths/2026-11');
+        expect(patchedMonthTxs[0].isVerified).toBe(true);
+        expect(patchedMonthTxs[0].note).toBe('Validé');
     });
 });

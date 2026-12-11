@@ -2242,6 +2242,21 @@ async function executerMutationWorkspaceHub(opts, signal, mutator) {
                 transactions: txt ? JSON.parse(txt) : [],
             };
         },
+        async listMonthKeys() {
+            const lUrl = `${docUrl}/transactionMonths?pageSize=60&mask.fieldPaths=month`;
+            const rep = await fetchFn(lUrl, {
+                method: 'GET',
+                headers: { authorization: `Bearer ${adcToken}` },
+                signal: reqSignal(DELAI_AMONT_MS),
+            });
+            if (!rep.ok) return [];
+            const data = await rep.json();
+            const docs = Array.isArray(data?.documents) ? data.documents : [];
+            return docs
+                .map((d) => String(d?.fields?.month?.stringValue ?? d?.name?.split('/').pop() ?? '').trim())
+                .filter((k) => /^\d{4}-(0[1-9]|1[0-2])$/.test(k))
+                .sort((a, b) => b.localeCompare(a));
+        },
         async saveMonth(monthKey, txs, prevUpdateTime) {
             const serialized = JSON.stringify(txs);
             const mUrl = `${docUrl}/transactionMonths/${encodeURIComponent(monthKey)}`;
