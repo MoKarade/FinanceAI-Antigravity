@@ -1752,6 +1752,14 @@ function extraireCoutsDepuisStatePayload(statePayloadField) {
         retirementGoal: null,
         projection: null,
         fintableSyncAt: null,
+        debts: null,
+        subscriptions: null,
+        realEstateGoals: null,
+        travelGoals: null,
+        lifeEvents: null,
+        childGoals: null,
+        financialGoals: null,
+        config: null,
     };
     const fields = statePayloadField?.mapValue?.fields;
     if (!fields || typeof fields !== 'object') return empty;
@@ -1793,6 +1801,14 @@ function extraireCoutsDepuisStatePayload(statePayloadField) {
                 retirementGoal,
                 projection,
                 fintableSyncAt,
+                debts: Array.isArray(parsed?.debts) ? parsed.debts : null,
+                subscriptions: Array.isArray(parsed?.subscriptions) ? parsed.subscriptions : null,
+                realEstateGoals: Array.isArray(parsed?.realEstateGoals) ? parsed.realEstateGoals : null,
+                travelGoals: Array.isArray(parsed?.travelGoals) ? parsed.travelGoals : null,
+                lifeEvents: Array.isArray(parsed?.lifeEvents) ? parsed.lifeEvents : null,
+                childGoals: Array.isArray(parsed?.childGoals) ? parsed.childGoals : null,
+                financialGoals: Array.isArray(parsed?.financialGoals) ? parsed.financialGoals : null,
+                config: parsed?.config && typeof parsed.config === 'object' ? parsed.config : null,
             };
         } catch {
             return { ...empty, transactionsSharded };
@@ -2132,6 +2148,172 @@ export async function proxyHubCosts(request, opts = {}) {
     }
 }
 
+function decoupJsonChunksHub(str, chunkSize = 800_000) {
+    const chunks = [];
+    for (let i = 0; i < str.length; i += chunkSize) {
+        chunks.push(str.slice(i, i + chunkSize));
+    }
+    return chunks.length > 0 ? chunks : [''];
+}
+
+async function executerMutationWorkspaceHub(opts, signal, mutator) {
+    const ownerEmail = obtenirHubpersoOwnerEmail(opts);
+    const firestoreBase = obtenirFinanceaiFirestoreBase(opts);
+    if (!firestoreBase) {
+        throw new Error('service_not_configured');
+    }
+    const fetchFn = opts.fetchImpl ?? fetch;
+    const nowMs = (opts.now ?? Date.now)();
+    const reqSignal = (ms) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms));
+    const adcToken = await obtenirJetonAdc(fetchFn, nowMs, reqSignal(DELAI_AMONT_MS));
+    const fsHeaders = { authorization: `Bearer ${adcToken}`, 'content-type': 'application/json' };
+
+    if (!cachedOwnerUid) {
+        const qRep = await fetchFn(`${firestoreBase}:runQuery`, {
+            method: 'POST',
+            headers: fsHeaders,
+            body: JSON.stringify({
+                structuredQuery: {
+                    from: [{ collectionId: 'users' }],
+                    where: {
+                        fieldFilter: {
+                            field: { fieldPath: 'email' },
+                            op: 'EQUAL',
+                            value: { stringValue: ownerEmail },
+                        },
+                    },
+                    select: { fields: [{ fieldPath: 'uid' }] },
+                    limit: 1,
+                },
+            }),
+            signal: reqSignal(DELAI_AMONT_MS),
+        });
+        if (!qRep.ok) throw new Error(`runQuery HTTP ${qRep.status}`);
+        const rows = await qRep.json();
+        const doc = Array.isArray(rows) ? rows[0]?.document : null;
+        const resolved = doc?.fields?.uid?.stringValue ?? doc?.name?.split('/').pop() ?? null;
+        if (!resolved || !/^[a-zA-Z0-9_-]{1,128}$/.test(resolved)) {
+            throw new Error('owner_not_found');
+        }
+        cachedOwnerUid = resolved;
+    }
+
+    const docUrl = `${firestoreBase}/workspaces/${encodeURIComponent(cachedOwnerUid)}`;
+    const wRep = await fetchFn(`${docUrl}?mask.fieldPaths=statePayload&mask.fieldPaths=revisionId&mask.fieldPaths=updatedAt`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${adcToken}` },
+        signal: reqSignal(DELAI_AMONT_MS),
+    });
+    if (!wRep.ok) throw new Error(`workspace GET HTTP ${wRep.status}`);
+    const wDoc = await wRep.json();
+
+    const spFields = wDoc?.fields?.statePayload?.mapValue?.fields;
+    if (!spFields || spFields._packedFormat?.stringValue !== 'json_v1') {
+        throw new Error('workspace_format_unsupported');
+    }
+    const rawJson = (spFields.jsonChunks?.arrayValue?.values ?? [])
+        .map((v) => (typeof v?.stringValue === 'string' ? v.stringValue : ''))
+        .join('');
+    const stateObj = rawJson ? JSON.parse(rawJson) : {};
+    delete stateObj.apiKeys;
+    const transactionsSharded = spFields.transactionsSharded?.booleanValue === true;
+    const revisionId = `mcp_${nowMs}_${Math.floor(Math.random() * 100000)}`;
+    const nowIso = new Date(nowMs).toISOString();
+
+    const monthContext = {
+        async loadMonth(monthKey) {
+            if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) {
+                throw new Error('Mois invalide (AAAA-MM attendu).');
+            }
+            const mUrl = `${docUrl}/transactionMonths/${encodeURIComponent(monthKey)}`;
+            const rep = await fetchFn(mUrl, {
+                method: 'GET',
+                headers: { authorization: `Bearer ${adcToken}` },
+                signal: reqSignal(DELAI_AMONT_MS),
+            });
+            if (rep.status === 404) return { exists: false, updateTime: null, transactions: [] };
+            if (!rep.ok) throw new Error(`transactionMonths GET HTTP ${rep.status}`);
+            const mDoc = await rep.json();
+            const chunks = mDoc?.fields?.jsonChunks?.arrayValue?.values ?? [];
+            const txt = chunks.map((v) => (typeof v?.stringValue === 'string' ? v.stringValue : '')).join('');
+            return {
+                exists: true,
+                updateTime: mDoc?.updateTime ?? null,
+                transactions: txt ? JSON.parse(txt) : [],
+            };
+        },
+        async saveMonth(monthKey, txs, prevUpdateTime) {
+            const serialized = JSON.stringify(txs);
+            const mUrl = `${docUrl}/transactionMonths/${encodeURIComponent(monthKey)}`;
+            const qs = prevUpdateTime
+                ? `?currentDocument.updateTime=${encodeURIComponent(prevUpdateTime)}`
+                : '?currentDocument.exists=false';
+            const body = {
+                fields: {
+                    ownerId: { stringValue: cachedOwnerUid },
+                    month: { stringValue: monthKey },
+                    count: { integerValue: String(Math.min(5000, txs.length)) },
+                    jsonChunks: {
+                        arrayValue: {
+                            values: decoupJsonChunksHub(serialized).map((s) => ({ stringValue: s })),
+                        },
+                    },
+                    revisionId: { stringValue: revisionId },
+                    updatedAt: { timestampValue: nowIso },
+                },
+            };
+            const rep = await fetchFn(`${mUrl}${qs}`, {
+                method: 'PATCH',
+                headers: fsHeaders,
+                body: JSON.stringify(body),
+                signal: reqSignal(DELAI_AMONT_MS),
+            });
+            if (!rep.ok) throw new Error(`transactionMonths PATCH HTTP ${rep.status}`);
+        },
+    };
+
+    const outcome = await mutator({ stateObj, transactionsSharded, monthContext, nowMs, nowIso });
+    stateObj.lastUpdate = nowMs;
+    delete stateObj.apiKeys;
+
+    const packedFields = {
+        _packedFormat: { stringValue: 'json_v1' },
+        jsonChunks: {
+            arrayValue: {
+                values: decoupJsonChunksHub(JSON.stringify(stateObj)).map((s) => ({ stringValue: s })),
+            },
+        },
+        ...(transactionsSharded ? { transactionsSharded: { booleanValue: true } } : {}),
+    };
+
+    const params = new URLSearchParams();
+    params.append('updateMask.fieldPaths', 'revisionId');
+    params.append('updateMask.fieldPaths', 'statePayload');
+    params.append('updateMask.fieldPaths', 'updatedAt');
+    if (typeof wDoc?.updateTime === 'string' && wDoc.updateTime) {
+        params.set('currentDocument.updateTime', wDoc.updateTime);
+    }
+
+    const patchRep = await fetchFn(`${docUrl}?${params.toString()}`, {
+        method: 'PATCH',
+        headers: fsHeaders,
+        body: JSON.stringify({
+            fields: {
+                revisionId: { stringValue: revisionId },
+                statePayload: { mapValue: { fields: packedFields } },
+                updatedAt: { timestampValue: nowIso },
+            },
+        }),
+        signal: reqSignal(DELAI_AMONT_MS),
+    });
+    if (!patchRep.ok) throw new Error(`workspace PATCH HTTP ${patchRep.status}`);
+
+    if (!opts.fetchImpl) {
+        hubFirestoreCache = { fetchedAt: 0, extracted: null, updatedAt: null };
+    }
+    return { revisionId, updatedAt: nowIso, result: outcome };
+}
+
 /** Aiguillage : mêmes chemins que `vercel.json`, `vite.config.ts` et les 7 routes publiques Valoria. */
 export async function traiter(request, opts = {}) {
     const { pathname } = new URL(request.url);
@@ -2154,6 +2336,30 @@ export async function traiter(request, opts = {}) {
                     }
                     return state;
                 },
+                mutateWorkspace: (mutator) => executerMutationWorkspaceHub(opts, request.signal, mutator),
+                lookupMarketQuote: async (symbol) => {
+                    const r = await proxyMarketQuote(
+                        new Request(`https://finance.hubperso.com/api/market/quote?symbol=${encodeURIComponent(symbol)}`, {
+                            method: 'GET',
+                            signal: request.signal,
+                        }),
+                        opts,
+                    );
+                    return await r.json();
+                },
+                valoriaBenchmark: () => ({
+                    fxDate: VERIFIED_BOC_FX_DATE,
+                    fxToCad: VERIFIED_BOC_FX_TO_CAD,
+                    assetsCount: VALORIA_ASSETS_CORE.length,
+                    sampleAssets: VALORIA_ASSETS_CORE.slice(0, 25).map((a) => ({
+                        ticker: a.id,
+                        yahoo: a.ticker,
+                        name: a.name,
+                        category: a.category,
+                        categoryLabel: a.categoryLabel,
+                        spotCad: VERIFIED_SPOT_CAD_2026_11[a.id] ?? null,
+                    })),
+                }),
             });
         }
         if (pathname === '/api/hub-costs') return await proxyHubCosts(request, opts);

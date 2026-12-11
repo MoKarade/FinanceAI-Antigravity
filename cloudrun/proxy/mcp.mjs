@@ -54,7 +54,7 @@ export const FINANCEAI_MCP_TOOLS = [
     {
         name: 'financeai_transactions',
         description:
-            'Recherche les transactions récentes par texte (marchand/catégorie/note), catégorie exacte ou plage de dates YYYY-MM-DD (max 50 résultats).',
+            'Recherche les transactions récentes par texte (marchand/catégorie/note), catégorie exacte, statut non vérifié (unverifiedOnly) ou plage de dates YYYY-MM-DD (max 50 résultats).',
         inputSchema: {
             type: 'object',
             properties: {
@@ -62,6 +62,7 @@ export const FINANCEAI_MCP_TOOLS = [
                 category: { type: 'string' },
                 from: { type: 'string' },
                 to: { type: 'string' },
+                unverifiedOnly: { type: 'boolean' },
                 limit: { type: 'number' },
             },
         },
@@ -71,6 +72,94 @@ export const FINANCEAI_MCP_TOOLS = [
         description:
             'Postes du budget configurés et dépenses réelles du mois en cours par catégorie.',
         inputSchema: { type: 'object', properties: {} },
+    },
+    {
+        name: 'financeai_debts_and_bills',
+        description:
+            'Dettes, prêts, taux d’intérêt et abonnements ou factures récurrentes épinglées.',
+        inputSchema: { type: 'object', properties: {} },
+    },
+    {
+        name: 'financeai_plan_and_tax',
+        description:
+            'Plan financier complet : objectif retraite (RRQ/PSV), objectifs financiers, immobilier, voyages, événements de vie, soldes initiaux et hypothèses de projection.',
+        inputSchema: { type: 'object', properties: {} },
+    },
+    {
+        name: 'financeai_market_and_valoria',
+        description:
+            'Cours boursier / crypto en direct (Yahoo Finance converti en CAD) pour un ticker (symbol) et taux de change Banque du Canada / indice Valoria.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                symbol: { type: 'string' },
+            },
+        },
+    },
+    {
+        name: 'financeai_manage_transaction',
+        description:
+            'ÉCRIT. Créer une transaction manuelle (create), modifier catégorie/marchand/note/vérification (update), valider un lot (mark_reviewed) ou supprimer une transaction manuelle (delete).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                action: { type: 'string', enum: ['create', 'update', 'mark_reviewed', 'delete'] },
+                id: { type: 'string' },
+                ids: { type: 'array', items: { type: 'string' } },
+                date: { type: 'string' },
+                payee: { type: 'string' },
+                amount: { type: 'number' },
+                category: { type: 'string' },
+                note: { type: 'string' },
+                accountName: { type: 'string' },
+                isVerified: { type: 'boolean' },
+                isTransfer: { type: 'boolean' },
+            },
+            required: ['action'],
+        },
+    },
+    {
+        name: 'financeai_manage_budget_or_bill',
+        description:
+            'ÉCRIT. Ajouter, modifier ou supprimer un poste de budget mensuel (target: budget) ou une facture/abonnement épinglé (target: bill).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                target: { type: 'string', enum: ['budget', 'bill'] },
+                action: { type: 'string', enum: ['upsert', 'delete'] },
+                id: { type: 'string' },
+                category: { type: 'string' },
+                name: { type: 'string' },
+                monthlyTarget: { type: 'number' },
+                amount: { type: 'number' },
+                frequency: { type: 'string' },
+            },
+            required: ['target', 'action'],
+        },
+    },
+    {
+        name: 'financeai_manage_wealth',
+        description:
+            'ÉCRIT. Mettre à jour ou supprimer un placement (target: asset), une dette (target: debt), ou les paramètres de retraite / objectifs financiers (target: retirement ou goal).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                target: { type: 'string', enum: ['asset', 'debt', 'retirement', 'goal'] },
+                action: { type: 'string', enum: ['upsert', 'delete'] },
+                id: { type: 'string' },
+                symbol: { type: 'string' },
+                name: { type: 'string' },
+                quantity: { type: 'number' },
+                currentPrice: { type: 'number' },
+                currency: { type: 'string' },
+                account: { type: 'string' },
+                balance: { type: 'number' },
+                interestRate: { type: 'number' },
+                minimumPayment: { type: 'number' },
+                patch: { type: 'object' },
+            },
+            required: ['target', 'action'],
+        },
     },
 ];
 
@@ -341,6 +430,8 @@ async function executerOutilFinance(name, args, ctx) {
         const catFilter = typeof args?.category === 'string' ? args.category.trim().toLowerCase() : '';
         const from = typeof args?.from === 'string' ? args.from.trim().slice(0, 10) : '';
         const to = typeof args?.to === 'string' ? args.to.trim().slice(0, 10) : '';
+        const unverifiedOnly = args?.unverifiedOnly === true;
+        const reviewedSet = new Set(Array.isArray(extracted.reviewedIds) ? extracted.reviewedIds.map(String) : []);
         const capRaw = Number(args?.limit);
         const cap = Number.isFinite(capRaw) && capRaw > 0 ? Math.min(50, Math.floor(capRaw)) : 25;
 
@@ -352,6 +443,15 @@ async function executerOutilFinance(name, args, ctx) {
                 if (to && (!d || d > to)) return false;
                 const cat = typeof t.category === 'string' ? t.category : '';
                 if (catFilter && cat.toLowerCase() !== catFilter) return false;
+                if (unverifiedOnly) {
+                    const already =
+                        t.source === 'fintable_live' ||
+                        Boolean(t.isVerified) ||
+                        t.status === 'manual' ||
+                        (t.id !== undefined && t.id !== null && reviewedSet.has(String(t.id)));
+                    const uncat = !cat || /^(non[- ]?cat|uncategorized|inconnu|unknown|à classer)/i.test(cat);
+                    if (already || !uncat) return false;
+                }
                 if (q) {
                     const hay = `${t.payee ?? ''} ${cat} ${t.notes ?? t.note ?? ''}`.toLowerCase();
                     if (!hay.includes(q)) return false;
@@ -406,6 +506,278 @@ async function executerOutilFinance(name, args, ctx) {
                 Array.from(spendByCat.entries()).sort((a, b) => b[1] - a[1]),
             ),
         };
+    }
+
+    if (name === 'financeai_debts_and_bills') {
+        const debts = Array.isArray(extracted.debts) ? extracted.debts : [];
+        const subscriptions = Array.isArray(extracted.subscriptions) ? extracted.subscriptions : [];
+        const totalDebtCad = Number(
+            debts.reduce((acc, d) => acc + (Number(d?.balance ?? d?.currentBalance ?? 0) || 0), 0).toFixed(2),
+        );
+        return {
+            updatedAt,
+            totalDebtCad,
+            debtsCount: debts.length,
+            debts,
+            subscriptionsCount: subscriptions.length,
+            subscriptions,
+        };
+    }
+
+    if (name === 'financeai_plan_and_tax') {
+        return {
+            updatedAt,
+            retirementGoal: extracted.retirementGoal ?? null,
+            projection: extracted.projection ?? null,
+            initialBalances: extracted.initialBalances ?? null,
+            financialGoals: Array.isArray(extracted.financialGoals) ? extracted.financialGoals : [],
+            realEstateGoals: Array.isArray(extracted.realEstateGoals) ? extracted.realEstateGoals : [],
+            travelGoals: Array.isArray(extracted.travelGoals) ? extracted.travelGoals : [],
+            lifeEvents: Array.isArray(extracted.lifeEvents) ? extracted.lifeEvents : [],
+            childGoals: Array.isArray(extracted.childGoals) ? extracted.childGoals : [],
+            config: extracted.config ?? null,
+        };
+    }
+
+    if (name === 'financeai_market_and_valoria') {
+        const symbol = typeof args?.symbol === 'string' ? args.symbol.trim().toUpperCase() : '';
+        const quote = symbol && typeof ctx.lookupMarketQuote === 'function'
+            ? await ctx.lookupMarketQuote(symbol)
+            : null;
+        const valoria = typeof ctx.valoriaBenchmark === 'function' ? ctx.valoriaBenchmark() : null;
+        return { quote, valoria };
+    }
+
+    if (name === 'financeai_manage_transaction') {
+        if (typeof ctx.mutateWorkspace !== 'function') {
+            throw new Error('mutation_unavailable');
+        }
+        const action = String(args?.action ?? '');
+        if (!['create', 'update', 'mark_reviewed', 'delete'].includes(action)) {
+            throw new Error('Action transaction invalide.');
+        }
+        return await ctx.mutateWorkspace(async ({ stateObj, transactionsSharded, monthContext, nowMs, nowIso }) => {
+            if (action === 'mark_reviewed') {
+                const ids = Array.isArray(args?.ids)
+                    ? args.ids.map(String)
+                    : args?.id !== undefined
+                        ? [String(args.id)]
+                        : [];
+                if (ids.length === 0) throw new Error('id ou ids requis.');
+                const rev = stateObj.categoryReview && typeof stateObj.categoryReview === 'object'
+                    ? stateObj.categoryReview
+                    : { reviewedIds: [] };
+                const nextSet = new Set(Array.isArray(rev.reviewedIds) ? rev.reviewedIds.map(String) : []);
+                for (const tid of ids) nextSet.add(tid);
+                stateObj.categoryReview = { ...rev, reviewedIds: Array.from(nextSet), lastReviewedAt: nowIso };
+                return { action, reviewedCount: ids.length };
+            }
+
+            const dateStr = typeof args?.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(args.date.trim())
+                ? args.date.trim().slice(0, 10)
+                : new Date(nowMs).toISOString().slice(0, 10);
+            const monthKey = dateStr.slice(0, 7);
+
+            const applyToList = (list) => {
+                const arr = Array.isArray(list) ? [...list] : [];
+                if (action === 'create') {
+                    const payee = String(args?.payee ?? '').trim();
+                    const amount = Number(args?.amount);
+                    if (!payee || !Number.isFinite(amount)) {
+                        throw new Error('payee et amount valides requis.');
+                    }
+                    const tx = {
+                        id: args?.id ? String(args.id) : `mcp_${nowMs}_${Math.floor(Math.random() * 1000)}`,
+                        date: dateStr,
+                        payee,
+                        amount,
+                        category: typeof args?.category === 'string' && args.category.trim() ? args.category.trim() : 'Non catégorisé',
+                        note: typeof args?.note === 'string' ? args.note.trim() : '',
+                        accountName: typeof args?.accountName === 'string' ? args.accountName.trim() : 'Manuel',
+                        source: 'manual',
+                        status: 'manual',
+                        isVerified: args?.isVerified !== false,
+                        isTransfer: Boolean(args?.isTransfer),
+                    };
+                    arr.unshift(tx);
+                    return { nextList: arr, item: tx };
+                }
+
+                const targetId = String(args?.id ?? '');
+                if (!targetId) throw new Error('id requis.');
+                const idx = arr.findIndex((t) => String(t?.id ?? '') === targetId);
+                if (idx === -1) throw new Error(`Transaction introuvable (${targetId}).`);
+                if (action === 'delete') {
+                    const [removed] = arr.splice(idx, 1);
+                    return { nextList: arr, item: removed };
+                }
+                const prev = arr[idx];
+                const updated = {
+                    ...prev,
+                    ...(typeof args?.payee === 'string' ? { payee: args.payee.trim() } : {}),
+                    ...(typeof args?.category === 'string' ? { category: args.category.trim() } : {}),
+                    ...(typeof args?.note === 'string' ? { note: args.note.trim() } : {}),
+                    ...(typeof args?.amount === 'number' && Number.isFinite(args.amount) ? { amount: args.amount } : {}),
+                    ...(typeof args?.isVerified === 'boolean' ? { isVerified: args.isVerified } : {}),
+                    ...(typeof args?.isTransfer === 'boolean' ? { isTransfer: args.isTransfer } : {}),
+                };
+                arr[idx] = updated;
+                return { nextList: arr, item: updated };
+            };
+
+            if (transactionsSharded) {
+                const mData = await monthContext.loadMonth(monthKey);
+                const res = applyToList(mData.transactions);
+                await monthContext.saveMonth(monthKey, res.nextList, mData.updateTime);
+                return { action, storage: 'sharded', monthKey, item: res.item };
+            }
+            const res = applyToList(stateObj.transactions);
+            stateObj.transactions = res.nextList;
+            return { action, storage: 'workspace', item: res.item };
+        });
+    }
+
+    if (name === 'financeai_manage_budget_or_bill') {
+        if (typeof ctx.mutateWorkspace !== 'function') {
+            throw new Error('mutation_unavailable');
+        }
+        const target = String(args?.target ?? '');
+        const action = String(args?.action ?? 'upsert');
+        if (!['budget', 'bill'].includes(target) || !['upsert', 'delete'].includes(action)) {
+            throw new Error('Paramètres target/action invalides.');
+        }
+        return await ctx.mutateWorkspace(async ({ stateObj }) => {
+            if (target === 'budget') {
+                const cat = String(args?.category ?? args?.name ?? '').trim();
+                if (!cat) throw new Error('category requis.');
+                const list = Array.isArray(stateObj.budgetItems) ? [...stateObj.budgetItems] : [];
+                const idx = list.findIndex((b) => String(b?.category ?? '').toLowerCase() === cat.toLowerCase());
+                if (action === 'delete') {
+                    if (idx >= 0) list.splice(idx, 1);
+                    stateObj.budgetItems = list;
+                    return { target, action, category: cat };
+                }
+                const targetVal = Number(args?.monthlyTarget ?? args?.amount);
+                if (!Number.isFinite(targetVal) || targetVal < 0) throw new Error('monthlyTarget positif requis.');
+                const item = { ...(idx >= 0 ? list[idx] : {}), category: cat, target: targetVal, monthlyTarget: targetVal };
+                if (idx >= 0) list[idx] = item;
+                else list.push(item);
+                stateObj.budgetItems = list;
+                return { target, action, item };
+            }
+
+            const list = Array.isArray(stateObj.subscriptions) ? [...stateObj.subscriptions] : [];
+            const billId = String(args?.id ?? args?.name ?? '').trim();
+            if (!billId) throw new Error('id ou name requis pour bill.');
+            const idx = list.findIndex(
+                (s) => String(s?.id ?? '') === billId || String(s?.name ?? '').toLowerCase() === billId.toLowerCase(),
+            );
+            if (action === 'delete') {
+                if (idx >= 0) list.splice(idx, 1);
+                stateObj.subscriptions = list;
+                return { target, action, id: billId };
+            }
+            const amount = Number(args?.amount ?? args?.monthlyTarget);
+            if (!Number.isFinite(amount)) throw new Error('amount requis pour bill.');
+            const billName = String(args?.name ?? args?.category ?? billId).trim();
+            const item = {
+                ...(idx >= 0 ? list[idx] : { id: args?.id ? String(args.id) : `bill_${Date.now()}` }),
+                name: billName,
+                amount,
+                ...(typeof args?.frequency === 'string' ? { frequency: args.frequency } : {}),
+                ...(typeof args?.category === 'string' ? { category: args.category } : {}),
+            };
+            if (idx >= 0) list[idx] = item;
+            else list.push(item);
+            stateObj.subscriptions = list;
+            return { target, action, item };
+        });
+    }
+
+    if (name === 'financeai_manage_wealth') {
+        if (typeof ctx.mutateWorkspace !== 'function') {
+            throw new Error('mutation_unavailable');
+        }
+        const target = String(args?.target ?? '');
+        const action = String(args?.action ?? 'upsert');
+        if (!['asset', 'debt', 'retirement', 'goal'].includes(target)) {
+            throw new Error('target wealth invalide.');
+        }
+        return await ctx.mutateWorkspace(async ({ stateObj }) => {
+            if (target === 'retirement') {
+                const patch = args?.patch && typeof args.patch === 'object' ? args.patch : {};
+                stateObj.retirementGoal = { ...(stateObj.retirementGoal ?? {}), ...patch };
+                return { target, action: 'upsert', retirementGoal: stateObj.retirementGoal };
+            }
+            if (target === 'goal') {
+                const list = Array.isArray(stateObj.financialGoals) ? [...stateObj.financialGoals] : [];
+                const gid = String(args?.id ?? args?.name ?? '');
+                const idx = list.findIndex((g) => String(g?.id ?? '') === gid || String(g?.name ?? '') === gid);
+                if (action === 'delete') {
+                    if (idx >= 0) list.splice(idx, 1);
+                    stateObj.financialGoals = list;
+                    return { target, action, id: gid };
+                }
+                const patch = args?.patch && typeof args.patch === 'object' ? args.patch : {};
+                const item = {
+                    ...(idx >= 0 ? list[idx] : { id: args?.id ? String(args.id) : `goal_${Date.now()}` }),
+                    ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                    ...patch,
+                };
+                if (idx >= 0) list[idx] = item;
+                else list.push(item);
+                stateObj.financialGoals = list;
+                return { target, action, item };
+            }
+            if (target === 'debt') {
+                const list = Array.isArray(stateObj.debts) ? [...stateObj.debts] : [];
+                const did = String(args?.id ?? args?.name ?? '');
+                const idx = list.findIndex((d) => String(d?.id ?? '') === did || String(d?.name ?? '') === did);
+                if (action === 'delete') {
+                    if (idx >= 0) list.splice(idx, 1);
+                    stateObj.debts = list;
+                    return { target, action, id: did };
+                }
+                const item = {
+                    ...(idx >= 0 ? list[idx] : { id: args?.id ? String(args.id) : `debt_${Date.now()}` }),
+                    ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                    ...(typeof args?.balance === 'number' ? { balance: args.balance } : {}),
+                    ...(typeof args?.interestRate === 'number' ? { interestRate: args.interestRate } : {}),
+                    ...(typeof args?.minimumPayment === 'number' ? { minimumPayment: args.minimumPayment } : {}),
+                };
+                if (idx >= 0) list[idx] = item;
+                else list.push(item);
+                stateObj.debts = list;
+                return { target, action, item };
+            }
+
+            const list = Array.isArray(stateObj.assets) ? [...stateObj.assets] : [];
+            const sym = String(args?.symbol ?? args?.id ?? '').trim().toUpperCase();
+            if (!sym) throw new Error('symbol ou id requis.');
+            const idx = list.findIndex(
+                (a) =>
+                    String(a?.id ?? '').toUpperCase() === sym ||
+                    (String(a?.symbol ?? '').toUpperCase() === sym && (!args?.account || a?.account === args.account)),
+            );
+            if (action === 'delete') {
+                if (idx >= 0) list.splice(idx, 1);
+                stateObj.assets = list;
+                return { target, action, symbol: sym };
+            }
+            const item = {
+                ...(idx >= 0 ? list[idx] : { id: args?.id ? String(args.id) : `ast_${Date.now()}` }),
+                symbol: sym,
+                ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                ...(typeof args?.quantity === 'number' ? { quantity: args.quantity } : {}),
+                ...(typeof args?.currentPrice === 'number' ? { currentPrice: args.currentPrice } : {}),
+                ...(typeof args?.currency === 'string' ? { currency: args.currency } : {}),
+                ...(typeof args?.account === 'string' ? { account: args.account } : {}),
+            };
+            if (idx >= 0) list[idx] = item;
+            else list.push(item);
+            stateObj.assets = list;
+            return { target, action, item };
+        });
     }
 
     return null;
@@ -650,9 +1022,14 @@ export async function traiterMcpFinance(request, opts = {}, ctx = {}) {
                 content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
                 isError: false,
             }));
-        } catch {
+        } catch (err) {
             return jsonOut(jsonRpcOk(id, {
-                content: [{ type: 'text', text: 'Impossible de lire les données FinanceAI pour le moment.' }],
+                content: [{
+                    type: 'text',
+                    text: err instanceof Error && err.message
+                        ? err.message.slice(0, 300)
+                        : 'Impossible de lire les données FinanceAI pour le moment.',
+                }],
                 isError: true,
             }));
         }

@@ -248,6 +248,12 @@ describe('FinanceAI Streamable HTTP MCP & OAuth 2.1', () => {
             'financeai_bank_accounts',
             'financeai_transactions',
             'financeai_budget',
+            'financeai_debts_and_bills',
+            'financeai_plan_and_tax',
+            'financeai_market_and_valoria',
+            'financeai_manage_transaction',
+            'financeai_manage_budget_or_bill',
+            'financeai_manage_wealth',
         ]);
 
         const rOv = await traiter(
@@ -355,5 +361,63 @@ describe('FinanceAI Streamable HTTP MCP & OAuth 2.1', () => {
         expect(body.latestTransactionDate).toBe('2026-11-30');
         expect(body.transactions[0].payee).toBe('Café Québec');
         expect(body.transactions[0].accountName).toBe('Desjardins Chèque');
+    });
+
+    it('exécute les nouveaux outils de lecture (dettes/plan/Valoria) et écrit avec currentDocument.updateTime sans fuiter apiKeys', async () => {
+        let lastPatchUrl = '';
+        let lastPatchBody = null;
+        const baseFetch = makeWorkspaceFetch();
+        const fetchWithPatch = async (url, init) => {
+            if (init?.method === 'PATCH') {
+                lastPatchUrl = String(url);
+                lastPatchBody = JSON.parse(String(init.body));
+                return new Response(JSON.stringify({ updateTime: '2027-01-16T00:00:00Z' }), { status: 200 });
+            }
+            return baseFetch(url, init);
+        };
+        const opts = { ...BASE_OPTS, fetchImpl: fetchWithPatch };
+
+        const rVal = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 7,
+                    method: 'tools/call',
+                    params: { name: 'financeai_market_and_valoria', arguments: {} },
+                }),
+            }),
+            opts,
+        );
+        const valJson = JSON.parse((await rVal.json()).result.content[0].text);
+        expect(valJson.valoria.assetsCount).toBeGreaterThan(10);
+
+        const rMut = await traiter(
+            new Request('https://finance.hubperso.com/api/mcp', {
+                method: 'POST',
+                headers: { authorization: `Bearer ${TEST_MCP_TOKEN}` },
+                body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: 8,
+                    method: 'tools/call',
+                    params: {
+                        name: 'financeai_manage_budget_or_bill',
+                        arguments: { target: 'budget', action: 'upsert', category: 'Transport', monthlyTarget: 350 },
+                    },
+                }),
+            }),
+            opts,
+        );
+        expect(rMut.status).toBe(200);
+        const mutBody = JSON.parse((await rMut.json()).result.content[0].text);
+        expect(mutBody.result.item.monthlyTarget).toBe(350);
+        expect(lastPatchUrl).toContain('currentDocument.updateTime=');
+        const packedRaw = lastPatchBody.fields.statePayload.mapValue.fields.jsonChunks.arrayValue.values
+            .map((v) => v.stringValue)
+            .join('');
+        const repacked = JSON.parse(packedRaw);
+        expect(repacked.apiKeys).toBeUndefined();
+        expect(repacked.budgetItems.some((b) => b.category === 'Transport' && b.monthlyTarget === 350)).toBe(true);
     });
 });
