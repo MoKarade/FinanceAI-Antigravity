@@ -207,7 +207,7 @@ export const App: React.FC = () => {
         return importerReleveManuel(rawData, {
             transactions: state.transactions,
             budgetItems: state.budgetItems,
-            apiKeyAnthropic: state.apiKeys.gemini,
+            apiKeyGemini: state.apiKeys.gemini,
             setAppState,
         });
     };

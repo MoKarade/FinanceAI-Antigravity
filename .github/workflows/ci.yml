@@ -1,9 +1,6 @@
 name: CI
 
 on:
-  # [CI-SANS-PUSH-MAIN] (FinanceAI#1305) Plus de passage au push sur `main` : la file Mergify (`merge_conditions`) a déjà
-  # testé exactement l'arbre qui est fusionné, et un seul robot rejouait ~29 min de CI pour rien. `workflow_dispatch`
-  # reste pour un passage à la main sur `main`.
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -35,11 +32,7 @@ jobs:
           # une action tierce, peut le lire. Ce job ne pousse rien, donc il n'en a pas besoin.
           persist-credentials: false
 
-      # La convention de compte-rendu est une COPIE synchronisée de
-      # claude-config/conventions/COMPTE-RENDU.md — un CLAUDE.md ne charge rien hors de son
-      # arbre, donc le renvoi seul ne chargerait rien. Une copie sans contrôle redevient une
-      # variante locale en silence : c'est le mode de panne que ce pas rend bruyant.
-      # Pour la faire évoluer : modifier la SOURCE, propager, mettre à jour cette empreinte.
+      # Vérifie que docs/COMPTE-RENDU.md n'a pas dérivé.
       - name: La convention de compte-rendu n'a pas dérivé
         run: echo "97e36acba8770c9614b6295773267b9690d07bc5bcd130b3bc0d03da996ab62b  docs/COMPTE-RENDU.md" | sha256sum -c -
 
@@ -136,25 +129,11 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------------------------------
-  # Portes qualité de l'Atelier (S6, 23/09/2026) — même dispositif que le pilote BatchChef.
-  # Depuis la fusion automatique, une PR verte part en production sans relecture humaine :
-  # ces jobs sont ce qui garantit qu'elle ne fait RECULER ni la qualité ni la sécurité.
-  # Cliquet : qualite/seuils.json fige l'état au jour de la mise en place ; rien ne recule.
-  #
-  # [CI-QUALITE-EN-PARALLELE] (FinanceAI#1181) Le contrôle « Qualité » durait 10 à 13 min, dont ~9 min de tests
-  # sous couverture exécutés UN fichier à la fois (vitest.config.ts : fileParallelism: false, voulu — des tests
-  # sensibles au timing). Mergify fait passer les PR une à une : chaque PR en file attendait ce temps-là.
-  # Le travail est donc réparti SANS rien retirer :
-  #   - « qualite-tests » : les tests sous couverture en TRANCHES (une machine chacune, toujours en série
-  #     DANS la tranche, donc sans la contention qui rendait les tests instables) ;
-  #   - « qualite-statique » : typage, lint, code mort, architecture, en même temps que les tests ;
-  #   - « qualite » (le contrôle OBLIGATOIRE, nom inchangé) : fusionne les tranches (tests ET couverture) et rend
-  #     le verdict du cliquet sur les mêmes mesures et les mêmes seuils qu'avant. Il échoue si une tranche manque.
-  # Le nombre de tranches (1) figure dans la matrice, dans `--tranche` et dans `--fusion` : en changer un seul
-  # fait échouer la fusion (tranche attendue absente), jamais passer sur des tests en moins.
-  # [CI-UNE-TRANCHE] (FinanceAI#1305) Une seule tranche : le dépôt privé n'a qu'UN robot (le PC), les tranches y passaient
-  # l'une après l'autre, sans gain de temps, et chacune payait son checkout, son installation et son téléversement.
-  # Pour repasser à N tranches (robots en parallèle), changer les trois « 1 » ensemble.
+  # Portes qualité (cliquet : qualite/seuils.json).
+  #   - « qualite-statique » : typage, lint, code mort, architecture ;
+  #   - « qualite-tests » : les tests sous couverture ;
+  #   - « qualite » : fusionne les tranches et rend le verdict du cliquet.
+  # ---------------------------------------------------------------------------------------
   qualite-statique:
     timeout-minutes: 15
     name: Qualité — contrôles statiques (typage · lint · code mort · architecture)
@@ -296,15 +275,7 @@ jobs:
             --config p/typescript --config p/react \
             --config p/secrets --config p/owasp-top-ten .
 
-  # ---------------------------------------------------------------------------------------
-  # Contrôles COMMUNS aux dix dépôts, écrits une seule fois dans MoKarade/.github (plan de
-  # standardisation du 15/10/2026). Ce fichier ne fait que les appeler ; l'appel d'un workflow
-  # commun reste en `@main` (voulu : un correctif y atteint tous les dépôts sans PR).
-  #
-  # `securite-commune` s'ajoute au job `securite` ci-dessus sans le remplacer : le renommer
-  # changerait le contrôle « Sécurité (secrets · analyse statique) » que .mergify.yml exige.
-  # Il apporte OSV-Scanner (failles connues des dépendances) ; gitleaks y double celui de `securite`.
-  # Dépôt privé : OSV-Scanner tourne en binaire vérifié, sans Docker, que le robot du PC n'a pas (.github#454).
+  # `securite-commune` complète le job `securite` avec OSV-Scanner.
   securite-commune:
     name: Sécurité commune
     if: github.event_name != 'schedule'

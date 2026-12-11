@@ -1,8 +1,10 @@
 {
   "firestore": {
+    "database": "financeai",
     "rules": "firestore.rules"
   },
   "hosting": {
+    "site": "finance-hub-qc",
     "public": "dist",
     "ignore": [
       "firebase.json",
@@ -32,6 +34,13 @@
         }
       },
       {
+        "source": "/.well-known/oauth-*",
+        "run": {
+          "serviceId": "financeai-proxy",
+          "region": "us-central1"
+        }
+      },
+      {
         "source": "/api/**",
         "run": {
           "serviceId": "financeai-proxy",
@@ -49,7 +58,7 @@
         "headers": [
           {
             "key": "Content-Security-Policy",
-            "value": "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; connect-src 'self' https://fintable.io https://generativelanguage.googleapis.com https://finnhub.io https://api.coingecko.com https://www.bankofcanada.ca https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; worker-src 'self' blob:; frame-src https://accounts.google.com https://*.firebaseapp.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none';"
+            "value": "default-src 'self'; script-src 'self' https://apis.google.com https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; connect-src 'self' https://fintable.io https://finnhub.io https://api.coingecko.com https://www.bankofcanada.ca https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseappcheck.googleapis.com https://www.google.com; worker-src 'self' blob:; frame-src https://accounts.google.com https://*.firebaseapp.com https://www.google.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none';"
           },
           {
             "key": "X-Frame-Options",

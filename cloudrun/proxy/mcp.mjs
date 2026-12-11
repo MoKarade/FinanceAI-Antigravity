@@ -1,42 +1,30 @@
 // cloudrun/proxy/mcp.mjs
-// Serveur MCP Streamable HTTP + OAuth 2.1 (PKCE S256 + DCR) sans dépendance pour FinanceAI.
-// Compatible Antigravity (Bearer MCP_TOKEN), Gemini (web & mobile), Claude et boucle locale.
-// Zéro lecture de `process.env` ici : `mcpToken` est injecté depuis `server.mjs` via `opts`.
+// Serveur MCP Streamable HTTP (2025-11-25) + OAuth 2.1 (PKCE S256 + DCR + oauthReplay)
+// basé sur `@ecosystem-hubperso/mcp-core` et les moteurs TS purs (`engines.bundle.mjs`).
+// Zéro lecture de `process.env` ici : les secrets/configs sont injectés via `opts`.
 
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import {
+    MCP_PROTOCOL_LATEST,
+    MCP_PROTOCOL_VERSIONS,
+    handleMcpRequest,
+    redirectUriAdmises,
+    sanitizeAgainstPromptInjection,
+} from './mcp-core/index.mjs';
+import * as engines from './engines.bundle.mjs';
 
-export const MCP_PROTOCOL_LATEST = '2025-11-25';
-export const MCP_PROTOCOL_VERSIONS = [
-    '2025-11-25',
-    '2025-06-18',
-    '2025-03-26',
-    '2024-11-05',
-    '2024-10-07',
-];
-
-const OAUTH_ALLOWED_ORIGINS = new Set([
-    'https://claude.ai',
-    'https://claude.com',
-]);
-const OAUTH_GOOGLEUSERCONTENT_RE = /^oauth-redirect(?:-[a-z0-9-]+)?\.googleusercontent\.com$/;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-const ACCESS_TTL_MS = 60 * 60 * 1000;
-const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const CODE_TTL_MS = 10 * 60 * 1000;
-const PKCE_RE = /^[A-Za-z0-9_-]{43,128}$/;
-
-/** Jeton consommé (usage unique des codes OAuth sur instance Cloud Run, borné en mémoire). */
-const consumedCodes = new Map();
+export { MCP_PROTOCOL_LATEST, MCP_PROTOCOL_VERSIONS };
+export const redirectUriAdmisesFinance = redirectUriAdmises;
 
 export function resetMcpTestState() {
-    consumedCodes.clear();
+    // Géré par oauth-mcp-core.mjs via resetOauthTestState() si appelé depuis relais.mjs.
 }
 
 export const FINANCEAI_MCP_TOOLS = [
     {
         name: 'financeai_overview',
         description:
-            'Vue globale en direct des finances de Marc : liquidités bancaires (CAD), valeur du portefeuille de placements avec variations, flux du mois, opérations à classer, objectif retraite et coûts IA.',
+            'Vue globale en direct des finances : liquidités bancaires (CAD), valeur du portefeuille de placements avec variations, flux du mois, opérations à classer, objectif retraite, coûts IA (aiSpendGuard), ponts CarAI/DriveAI et alertes écosystème.',
         inputSchema: { type: 'object', properties: {} },
     },
     {
@@ -70,7 +58,7 @@ export const FINANCEAI_MCP_TOOLS = [
     {
         name: 'financeai_budget',
         description:
-            'Postes du budget configurés et dépenses réelles du mois en cours par catégorie.',
+            'Postes du budget configurés, dépenses réelles du mois en cours par catégorie et prévision mensuelle complète (computeMonthlyBudgetForecast).',
         inputSchema: { type: 'object', properties: {} },
     },
     {
@@ -88,18 +76,49 @@ export const FINANCEAI_MCP_TOOLS = [
     {
         name: 'financeai_market_and_valoria',
         description:
-            'Cours boursier / crypto en direct (Yahoo Finance converti en CAD) pour un ticker (symbol) et taux de change Banque du Canada / indice Valoria.',
+            'Cours boursier / crypto en direct (Yahoo Finance converti en CAD), taux Banque du Canada, courbe GoC 2Y/10Y, dépôts SEC EDGAR officiels, indice Valoria et calcul PBR/ACB des comptes imposables.',
         inputSchema: {
             type: 'object',
             properties: {
                 symbol: { type: 'string' },
+                tickers: { type: 'array', items: { type: 'string' } },
+            },
+        },
+    },
+    {
+        name: 'financeai_tax_and_room',
+        description:
+            'Calcule la situation fiscale Québec/Canada 2026 par contribuable (impôt fédéral/QC, RRQ, RQAP, AE, taux marginal/moyen) et les droits de cotisation CELI / REER / CELIAPP disponibles.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                year: { type: 'number' },
+                birthYear: { type: 'number' },
+                arrivalYear: { type: 'number' },
+                currentCeliBalance: { type: 'number' },
+            },
+        },
+    },
+    {
+        name: 'financeai_simulate_trajectory',
+        description:
+            'Simule la trajectoire patrimoniale complète (BASE, LIBERTE_55, STRESS, COMPOUND_STRESS) avec Monte Carlo optionnel, scénarios what-if et calculateur de décision immobilière (evaluateRealEstateDecision).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                years: { type: 'number' },
+                scenario: { type: 'string', enum: ['BASE', 'LIBERTE_55', 'STRESS', 'COMPOUND_STRESS'] },
+                monteCarlo: { type: 'boolean' },
+                includeSeries: { type: 'boolean' },
+                whatIfChanges: { type: 'array', items: { type: 'object' } },
+                realEstateScenario: { type: 'object' },
             },
         },
     },
     {
         name: 'financeai_manage_transaction',
         description:
-            'ÉCRIT. Créer une transaction manuelle (create), modifier catégorie/marchand/note/vérification (update), valider un lot (mark_reviewed) ou supprimer une transaction manuelle (delete).',
+            '[FinanceAI] ÉCRIT. Créer une transaction manuelle (create), modifier catégorie/marchand/note/vérification (update), valider un lot (mark_reviewed) ou supprimer une transaction manuelle (delete).',
         inputSchema: {
             type: 'object',
             properties: {
@@ -121,7 +140,7 @@ export const FINANCEAI_MCP_TOOLS = [
     {
         name: 'financeai_manage_budget_or_bill',
         description:
-            'ÉCRIT. Ajouter, modifier ou supprimer un poste de budget mensuel (target: budget) ou une facture/abonnement épinglé (target: bill).',
+            '[FinanceAI] ÉCRIT. Ajouter, modifier ou supprimer un poste de budget mensuel (target: budget) ou une facture/abonnement épinglé (target: bill).',
         inputSchema: {
             type: 'object',
             properties: {
@@ -140,11 +159,25 @@ export const FINANCEAI_MCP_TOOLS = [
     {
         name: 'financeai_manage_wealth',
         description:
-            'ÉCRIT. Mettre à jour ou supprimer un placement (target: asset), une dette (target: debt), ou les paramètres de retraite / objectifs financiers (target: retirement ou goal).',
+            '[FinanceAI] ÉCRIT. Mettre à jour ou supprimer un placement (asset), une dette (debt), retraite (retirement), objectif (goal), immobilier (real_estate), événement de vie (life_event), enfant (child), voyage (travel), configuration (config) ou solde cash manuel (manual_cash).',
         inputSchema: {
             type: 'object',
             properties: {
-                target: { type: 'string', enum: ['asset', 'debt', 'retirement', 'goal'] },
+                target: {
+                    type: 'string',
+                    enum: [
+                        'asset',
+                        'debt',
+                        'retirement',
+                        'goal',
+                        'real_estate',
+                        'life_event',
+                        'child',
+                        'travel',
+                        'config',
+                        'manual_cash',
+                    ],
+                },
                 action: { type: 'string', enum: ['upsert', 'delete'] },
                 id: { type: 'string' },
                 symbol: { type: 'string' },
@@ -156,190 +189,126 @@ export const FINANCEAI_MCP_TOOLS = [
                 balance: { type: 'number' },
                 interestRate: { type: 'number' },
                 minimumPayment: { type: 'number' },
+                useManualBalances: { type: 'boolean' },
+                manualCash: { type: 'number' },
                 patch: { type: 'object' },
             },
             required: ['target', 'action'],
         },
     },
+    {
+        name: 'financeai_batch_ingest',
+        description:
+            '[FinanceAI] ÉCRIT. Ingestion par lot sécurisée en 2 étapes (dryRun: true génère un confirmToken puis dryRun: false applique) pour CSV bancaire (bank_csv), CSV courtier (broker_csv) ou document structuré applyDocument (payslip, bank_statement, broker_statement, tax_slip, debt, cash_balance, budget_item, delete_item).',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                mode: { type: 'string', enum: ['bank_csv', 'broker_csv', 'document'] },
+                csv: { type: 'string' },
+                document: { type: 'object' },
+                dryRun: { type: 'boolean' },
+                confirmToken: { type: 'string' },
+            },
+        },
+    },
 ];
 
-function sha256Equal(a, b) {
-    const ha = createHash('sha256').update(String(a)).digest();
-    const hb = createHash('sha256').update(String(b)).digest();
-    return timingSafeEqual(ha, hb);
+function buildNormalizedAppState(extracted) {
+    const raw = extracted?.rawState && typeof extracted.rawState === 'object' ? extracted.rawState : {};
+    const pick = (a, b) => (a !== undefined && a !== null ? a : b !== undefined && b !== null ? b : undefined);
+    const partial = { ...raw };
+    const entries = [
+        ['transactions', Array.isArray(extracted?.transactions) ? extracted.transactions : raw.transactions],
+        ['budgetItems', Array.isArray(extracted?.budgetItems) ? extracted.budgetItems : raw.budgetItems],
+        ['assets', Array.isArray(extracted?.assets) ? extracted.assets : raw.assets],
+        ['fxRates', extracted?.fxRates && Object.keys(extracted.fxRates).length > 0 ? extracted.fxRates : raw.fxRates],
+        ['debts', Array.isArray(extracted?.debts) ? extracted.debts : raw.debts],
+        ['subscriptions', Array.isArray(extracted?.subscriptions) ? extracted.subscriptions : raw.subscriptions],
+        ['realEstateGoals', pick(extracted?.realEstateGoals, raw.realEstateGoals)],
+        ['travelGoals', pick(extracted?.travelGoals, raw.travelGoals)],
+        ['lifeEvents', pick(extracted?.lifeEvents, raw.lifeEvents)],
+        ['childGoals', pick(extracted?.childGoals, raw.childGoals)],
+        ['financialGoals', pick(extracted?.financialGoals, raw.financialGoals)],
+        ['retirementGoal', pick(extracted?.retirementGoal, raw.retirementGoal)],
+        ['projection', pick(extracted?.projection, raw.projection)],
+        ['initialBalances', pick(extracted?.initialBalances, raw.initialBalances)],
+        ['config', pick(extracted?.config, raw.config)],
+    ];
+    for (const [k, v] of entries) {
+        if (v !== undefined && v !== null) partial[k] = v;
+        else if (partial[k] === null) delete partial[k];
+    }
+    const normalized = engines.normalizeAppState(partial);
+    delete normalized.apiKeys;
+    return normalized;
 }
 
-function escapeHtml(raw) {
-    return String(raw ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-}
-
-function mcpCorsHeaders() {
+function computePbrAndAcbSummary(assets, fxRates, initialBalances) {
+    const taxable = (Array.isArray(assets) ? assets : []).filter((a) => {
+        const reg = String(a?.accountType ?? a?.account ?? a?.regime ?? '').toUpperCase();
+        return reg === 'NON-ENREG' || reg === 'CRYPTO';
+    });
+    const acbs = engines.derivePortfolioStartingACBs(assets ?? [], fxRates ?? {}, {
+        nonReg: initialBalances?.nonReg,
+        crypto: initialBalances?.crypto,
+    });
+    let totalMarketCad = 0;
+    let totalAcbCad = 0;
+    const holdings = taxable.map((a) => {
+        const valCad = engines.assetValueCad(a, fxRates ?? {});
+        const fx = engines.toCurrencyFactor(fxRates ?? {}, a.currency || 'CAD');
+        const purchases = Array.isArray(a.purchases) && a.purchases.length > 0
+            ? a.purchases
+            : (Number.isFinite(Number(a.buyPrice)) && Number(a.buyPrice) > 0 && Number.isFinite(Number(a.quantity))
+                ? [{ quantity: Number(a.quantity), price: Number(a.buyPrice) }]
+                : []);
+        const acbCad = purchases.length > 0
+            ? purchases.reduce((sum, p) => sum + Math.max(0, Number(p.quantity) || 0) * Math.max(0, Number(p.price) || 0), 0) * fx
+            : valCad;
+        const unrealizedGainCad = Number((valCad - acbCad).toFixed(2));
+        totalMarketCad += valCad;
+        totalAcbCad += acbCad;
+        return {
+            symbol: a.symbol ?? null,
+            accountType: a.accountType ?? a.account ?? null,
+            marketValueCad: Number(valCad.toFixed(2)),
+            acbCad: Number(acbCad.toFixed(2)),
+            unrealizedGainCad,
+            taxableCapitalGainCad: Number(engines.computeTaxableCapitalGain(Math.max(0, unrealizedGainCad)).toFixed(2)),
+        };
+    });
+    const unrealizedGainTotalCad = Number((totalMarketCad - totalAcbCad).toFixed(2));
     return {
-        'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'GET, POST, OPTIONS',
-        'access-control-allow-headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, X-Mcp-Token',
-        'access-control-max-age': '3600',
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
+        nonRegAcbCad: Number(acbs.nonRegACB.toFixed(2)),
+        cryptoAcbCad: Number(acbs.cryptoACB.toFixed(2)),
+        totalTaxableMarketCad: Number(totalMarketCad.toFixed(2)),
+        totalTaxableAcbCad: Number(totalAcbCad.toFixed(2)),
+        unrealizedGainTotalCad,
+        taxableGainIfRealizedCad: Number(engines.computeTaxableCapitalGain(Math.max(0, unrealizedGainTotalCad)).toFixed(2)),
+        holdingsCount: holdings.length,
+        holdings: holdings.slice(0, 25),
     };
 }
 
-function jsonOut(data, status = 200, extraHeaders = {}) {
-    return new Response(JSON.stringify(data), {
-        status,
-        headers: {
-            'content-type': 'application/json; charset=utf-8',
-            ...mcpCorsHeaders(),
-            ...extraHeaders,
-        },
-    });
+function upsertByIdOrName(list, item, matchFn) {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex(matchFn);
+    if (idx >= 0) arr[idx] = { ...arr[idx], ...item };
+    else arr.push(item);
+    return arr;
 }
 
-function resolverIssuer(request) {
-    const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
-    const rawHost = forwardedHost || request.headers.get('host') || new URL(request.url).host;
-    const host = /^[a-z0-9.-]+(:\d{1,5})?$/i.test(rawHost) ? rawHost : 'finance.hubperso.com';
-    const protoHeader = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
-    const hostname = host.split(':')[0].toLowerCase();
-    const proto = hostname === 'localhost' || hostname === '127.0.0.1'
-        ? (protoHeader === 'https' ? 'https' : 'http')
-        : 'https';
-    return `${proto}://${host}`;
+function deleteByIdOrName(list, matchFn) {
+    const arr = Array.isArray(list) ? [...list] : [];
+    const idx = arr.findIndex(matchFn);
+    const removed = idx >= 0 ? arr.splice(idx, 1)[0] : null;
+    return { nextList: arr, deleted: Boolean(removed), removed };
 }
 
-export function redirectUriAdmisesFinance(rawUri) {
-    if (typeof rawUri !== 'string' || !rawUri.trim()) return false;
-    try {
-        const u = new URL(rawUri);
-        if (u.username || u.password) return false;
-        const h = u.hostname.toLowerCase();
-        if (u.protocol === 'http:' && LOOPBACK_HOSTS.has(h)) return true;
-        if (u.protocol !== 'https:') return false;
-        if (OAUTH_ALLOWED_ORIGINS.has(u.origin)) return true;
-        return h === 'google.com' || h.endsWith('.google.com') || OAUTH_GOOGLEUSERCONTENT_RE.test(h);
-    } catch {
-        return false;
-    }
-}
-
-function hmacSignKey(mcpToken) {
-    return createHmac('sha256', mcpToken).update('financeai:mcp:oauth:v1').digest();
-}
-
-function signerCharge(mcpToken, charge) {
-    const corps = Buffer.from(JSON.stringify(charge), 'utf8').toString('base64url');
-    const sig = createHmac('sha256', hmacSignKey(mcpToken)).update(corps).digest('base64url');
-    return `fa1.${corps}.${sig}`;
-}
-
-function verifierCharge(mcpToken, jeton, expectedType, nowMs) {
-    const parts = String(jeton ?? '').split('.');
-    if (parts.length !== 3 || parts[0] !== 'fa1' || !parts[1] || !parts[2]) return null;
-    const expectedSig = createHmac('sha256', hmacSignKey(mcpToken)).update(parts[1]).digest();
-    let givenSig;
-    try {
-        givenSig = Buffer.from(parts[2], 'base64url');
-    } catch {
-        return null;
-    }
-    if (givenSig.length !== expectedSig.length || !timingSafeEqual(givenSig, expectedSig)) return null;
-    try {
-        const parsed = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-        if (!parsed || typeof parsed !== 'object') return null;
-        if (parsed.t !== expectedType) return null;
-        if (typeof parsed.exp !== 'number' || parsed.exp <= nowMs) return null;
-        return parsed;
-    } catch {
-        return null;
-    }
-}
-
-function verifierClientSecret(mcpToken, clientId) {
-    return createHmac('sha256', hmacSignKey(mcpToken)).update(`client:${clientId}`).digest('base64url');
-}
-
-function marquerCodeConsomme(jti, expMs, nowMs) {
-    for (const [k, exp] of consumedCodes.entries()) {
-        if (exp <= nowMs) consumedCodes.delete(k);
-    }
-    if (consumedCodes.has(jti)) return false;
-    if (consumedCodes.size >= 1000) {
-        const oldest = consumedCodes.keys().next().value;
-        if (oldest !== undefined) consumedCodes.delete(oldest);
-    }
-    consumedCodes.set(jti, expMs);
-    return true;
-}
-
-function extraireJeton(request) {
-    const auth = request.headers.get('authorization') ?? '';
-    if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
-    return request.headers.get('x-mcp-token')?.trim() ?? '';
-}
-
-function estAutoriseMcp(request, mcpToken, nowMs) {
-    const token = extraireJeton(request);
-    if (!token) return false;
-    if (sha256Equal(token, mcpToken)) return true;
-    return verifierCharge(mcpToken, token, 'acces', nowMs) !== null;
-}
-
-async function lireFormOuJson(request) {
-    const ct = (request.headers.get('content-type') ?? '').toLowerCase();
-    const raw = await request.text();
-    if (raw.length > 64 * 1024) return null;
-    if (ct.includes('application/json')) {
-        try {
-            return JSON.parse(raw || '{}');
-        } catch {
-            return null;
-        }
-    }
-    const params = new URLSearchParams(raw);
-    const out = {};
-    for (const [k, v] of params.entries()) out[k] = v;
-    return out;
-}
-
-function htmlConsentement(params, errorMessage = '') {
-    const fields = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method']
-        .map((name) => `<input type="hidden" name="${name}" value="${escapeHtml(params[name] ?? '')}">`)
-        .join('\n');
-    const errBlock = errorMessage
-        ? `<p role="alert" style="color:#fca5a5;margin:0 0 14px;font-weight:600">${escapeHtml(errorMessage)}</p>`
-        : '';
-    return `<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connexion MCP FinanceAI</title>
-</head>
-<body style="font-family:system-ui,-apple-system,sans-serif;background:#0b162a;color:#f8fafc;margin:0;padding:24px;display:grid;place-items:center;min-height:100dvh">
-<form method="POST" action="/api/mcp/oauth/authorize" style="width:min(100%,380px);background:#12233f;border:1px solid rgba(255,255,255,.16);border-radius:18px;padding:24px">
-<h1 style="margin:0 0 8px;font-size:20px">Autoriser FinanceAI MCP</h1>
-<p style="margin:0 0 18px;color:#cbd5e1;font-size:14px">Saisis ta clé d'accès personnelle pour autoriser la connexion à distance.</p>
-${errBlock}
-${fields}
-<label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px" for="cle">Clé d'accès</label>
-<input id="cle" name="cle" type="password" required autocomplete="current-password" style="width:100%;box-sizing:border-box;min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:#091324;color:#fff;margin-bottom:16px">
-<button type="submit" style="width:100%;min-height:44px;border:0;border-radius:10px;background:#10b981;color:#052e16;font-weight:700;font-size:15px;cursor:pointer">Autoriser</button>
-</form>
-</body>
-</html>`;
-}
-
-function jsonRpcOk(id, result) {
-    return { jsonrpc: '2.0', id, result };
-}
-
-function jsonRpcErr(id, code, message) {
-    return { jsonrpc: '2.0', id, error: { code, message } };
+function mergeTransactionsIntoShards(existingStateTxs, newTxs) {
+    const byId = new Set((existingStateTxs ?? []).map((t) => String(t?.id ?? '')));
+    const additions = newTxs.filter((t) => !byId.has(String(t?.id ?? '')));
+    return [...additions, ...(existingStateTxs ?? [])];
 }
 
 async function executerOutilFinance(name, args, ctx) {
@@ -357,6 +326,22 @@ async function executerOutilFinance(name, args, ctx) {
             .filter(Boolean)
             .sort()
             .pop() ?? null;
+
+        const [caraiBridge, driveaiBridge, ecosystemAlerts, aiSpendGuard] = await Promise.all([
+            typeof ctx.readCarAiBridge === 'function'
+                ? ctx.readCarAiBridge().catch(() => ({ available: false }))
+                : Promise.resolve({ available: false }),
+            typeof ctx.readDriveAiBridge === 'function'
+                ? ctx.readDriveAiBridge().catch(() => ({ available: false }))
+                : Promise.resolve({ available: false }),
+            typeof ctx.readEcosystemAlerts === 'function'
+                ? ctx.readEcosystemAlerts().catch(() => ({ cached: false, count: 0, alerts: [] }))
+                : Promise.resolve({ cached: false, count: 0, alerts: [] }),
+            typeof ctx.readAiSpendGuard === 'function'
+                ? ctx.readAiSpendGuard().catch(() => ({ available: false }))
+                : Promise.resolve({ available: false }),
+        ]);
+
         return {
             updatedAt,
             latestTransactionDate,
@@ -372,6 +357,12 @@ async function executerOutilFinance(name, args, ctx) {
                 aujourdhui: extracted.byDay?.[today] ?? 0,
                 moisTotal: extracted.totalUsd ?? null,
             },
+            aiSpendGuard,
+            bridges: {
+                carai: caraiBridge,
+                driveai: driveaiBridge,
+            },
+            ecosystemAlerts,
             activite: {
                 aujourdHui: summary?.activityToday ?? null,
                 septJours: summary?.activityWeek ?? null,
@@ -395,7 +386,7 @@ async function executerOutilFinance(name, args, ctx) {
                 return {
                     symbol: a.symbol ?? null,
                     name: a.name ?? null,
-                    account: a.account ?? a.regime ?? null,
+                    account: a.account ?? a.accountType ?? a.regime ?? null,
                     quantity: qty,
                     currency: a.currency ?? 'CAD',
                     currentPrice: price,
@@ -465,7 +456,7 @@ async function executerOutilFinance(name, args, ctx) {
         const slice = filtered.slice(0, cap).map((t) => ({
             id: t.id ?? null,
             date: typeof t.date === 'string' ? t.date.slice(0, 10) : null,
-            payee: t.payee ?? null,
+            payee: sanitizeAgainstPromptInjection(String(t.payee ?? ''), 120) || null,
             amount: t.amount ?? null,
             category: t.category ?? null,
             accountName: t.accountName ?? null,
@@ -487,16 +478,57 @@ async function executerOutilFinance(name, args, ctx) {
     if (name === 'financeai_budget') {
         const txs = Array.isArray(extracted.transactions) ? extracted.transactions : [];
         const spendByCat = new Map();
+        let totalSpentCurrentMonth = 0;
+        let salary = 0;
+        let refunds = 0;
+        let otherIncome = 0;
+
         for (const t of txs) {
             if (!t || typeof t !== 'object' || t.isDuplicate || t.isTransfer) continue;
             const d = typeof t.date === 'string' ? t.date.slice(0, 10) : '';
             if (!d.startsWith(month)) continue;
             const amt = Number(t.amount);
-            if (!Number.isFinite(amt) || amt >= 0) continue;
-            const cat = (typeof t.category === 'string' && t.category.trim()) || 'Non catégorisé';
-            spendByCat.set(cat, Number(((spendByCat.get(cat) ?? 0) + Math.abs(amt)).toFixed(2)));
+            if (!Number.isFinite(amt)) continue;
+            if (amt < 0) {
+                const abs = Math.abs(amt);
+                totalSpentCurrentMonth += abs;
+                const cat = (typeof t.category === 'string' && t.category.trim()) || 'Non catégorisé';
+                spendByCat.set(cat, Number(((spendByCat.get(cat) ?? 0) + abs).toFixed(2)));
+            } else if (amt > 0) {
+                const cat = String(t.category ?? '').toLowerCase();
+                if (/salaire|paie|salary|payroll/.test(cat)) salary += amt;
+                else if (/remboursement|refund/.test(cat)) refunds += amt;
+                else otherIncome += amt;
+            }
         }
         const items = Array.isArray(extracted.budgetItems) ? extracted.budgetItems : [];
+        const actualsMap = Object.fromEntries(spendByCat.entries());
+        const pastAvgs = engines.computeMonthlyActualAverages(txs);
+        let budgetForecast = null;
+        try {
+            const refDate = DATE_STR_RE.test(today) ? new Date(`${today}T12:00:00Z`) : new Date();
+            budgetForecast = engines.computeMonthlyBudgetForecast({
+                transactions: txs,
+                budgetItems: items,
+                avg12ByItem: {},
+                actualsMap,
+                totalSpentCurrentMonth,
+                currentIncomeBreakdown: { salary, refunds, other: otherIncome, total: salary + refunds + otherIncome },
+                pastAverages: {
+                    incomeAvg: pastAvgs.incomeAvg,
+                    salaryAvg: pastAvgs.incomeAvg,
+                    refundAvg: 0,
+                    otherAvg: 0,
+                    expenseAvgHorsComparaison: pastAvgs.expenseAvg,
+                    fullMonths: pastAvgs.fullMonths,
+                },
+                subscriptions: Array.isArray(extracted.subscriptions) ? extracted.subscriptions : [],
+                refDate,
+            });
+        } catch {
+            budgetForecast = null;
+        }
+
         return {
             month,
             updatedAt,
@@ -505,6 +537,7 @@ async function executerOutilFinance(name, args, ctx) {
             monthSpendByCategoryCad: Object.fromEntries(
                 Array.from(spendByCat.entries()).sort((a, b) => b[1] - a[1]),
             ),
+            budgetForecast,
         };
     }
 
@@ -541,11 +574,271 @@ async function executerOutilFinance(name, args, ctx) {
 
     if (name === 'financeai_market_and_valoria') {
         const symbol = typeof args?.symbol === 'string' ? args.symbol.trim().toUpperCase() : '';
-        const quote = symbol && typeof ctx.lookupMarketQuote === 'function'
-            ? await ctx.lookupMarketQuote(symbol)
-            : null;
+        const extraTickers = Array.isArray(args?.tickers)
+            ? args.tickers.map((t) => String(t ?? '').trim().toUpperCase()).filter(Boolean)
+            : [];
+        const holdingSymbols = (Array.isArray(extracted.assets) ? extracted.assets : [])
+            .map((a) => String(a?.symbol ?? '').trim().toUpperCase())
+            .filter(Boolean)
+            .slice(0, 6);
+        const instTickers = Array.from(new Set([...(symbol ? [symbol] : []), ...extraTickers, ...holdingSymbols])).slice(0, 8);
+
+        const [quote, secEdgarAndBocYields] = await Promise.all([
+            symbol && typeof ctx.lookupMarketQuote === 'function'
+                ? ctx.lookupMarketQuote(symbol).catch(() => null)
+                : Promise.resolve(null),
+            typeof ctx.lookupInstitutionalCorrelated === 'function'
+                ? ctx.lookupInstitutionalCorrelated(instTickers).catch(() => null)
+                : Promise.resolve(null),
+        ]);
         const valoria = typeof ctx.valoriaBenchmark === 'function' ? ctx.valoriaBenchmark() : null;
-        return { quote, valoria };
+        const pbrAndAcb = computePbrAndAcbSummary(extracted.assets, fxRates, extracted.initialBalances);
+        return {
+            quote,
+            valoria,
+            secEdgarAndBocYields,
+            pbrAndAcb,
+        };
+    }
+
+    if (name === 'financeai_tax_and_room') {
+        const appState = buildNormalizedAppState(extracted);
+        const yearRaw = Number(args?.year);
+        const year = Number.isInteger(yearRaw) && yearRaw >= 2024 && yearRaw <= 2050 ? yearRaw : engines.TAX_BASE_YEAR;
+        const users = Array.isArray(appState.config?.users) ? appState.config.users : [];
+        const activeUsers = users.filter((u) => u && (u.grossSalary || u.netSalary));
+        const grossAnnual = engines.computeBaseGrossAnnual(users, year);
+        const placementParProp = engines.estimateTaxableInvestmentIncomeByOwner(
+            appState.assets ?? [],
+            appState.fxRates ?? {},
+            engines.isCoupleMode(users),
+        );
+        const partPlacementDe = (i) => (i === 0 ? placementParProp.user1 : i === 1 ? placementParProp.user2 : 0);
+
+        const perUserReports = users
+            .map((u, i) => ({ user: u, i, grossAnnual: u ? (Number(u.grossSalary) || 0) * 12 : 0 }))
+            .filter(({ user: u, grossAnnual: g }) => Boolean(u) && g > 0)
+            .map(({ user: u, i, grossAnnual: g }) => {
+                const taxableBase = g + partPlacementDe(i);
+                const report = engines.calculateFiscalReport(
+                    taxableBase,
+                    Number(u.rrspContributed) || 0,
+                    Math.min(Number(u.fhsaBalance) || 0, engines.FHSA_ANNUAL_LIMIT_PER_USER),
+                    year,
+                    true,
+                    undefined,
+                    g,
+                );
+                return {
+                    name: u.name || null,
+                    grossAnnual: Math.round(g),
+                    taxableBase: Math.round(taxableBase),
+                    report,
+                };
+            });
+
+        const sum = (f) => perUserReports.reduce((s, r) => s + f(r), 0);
+        const totalTax = sum((r) => r.report.totalTax);
+        const totalTaxableIncome = sum((r) => r.taxableBase);
+        const topMarginal = perUserReports.reduce((m, r) => Math.max(m, r.report.marginalRate), 0);
+        const netSalaryAnnual = Math.max(
+            0,
+            grossAnnual - totalTax - sum((r) => r.report.rrq) - sum((r) => r.report.rqap) - sum((r) => r.report.ae),
+        );
+
+        const room = engines.computeHistoricalContributionRoom(activeUsers, grossAnnual, year);
+        const breakdown = engines.computeAssetBreakdown(appState.assets ?? [], appState.fxRates ?? {});
+        const celiRoomRemaining = Math.max(0, room.totalHistoricalCeliRoom - breakdown.celi);
+        const reerRoomRemaining = Math.max(0, room.totalHistoricalRrspRoom - breakdown.reer);
+        const realAverages = engines.computeMonthlyActualAverages(appState.transactions ?? []);
+
+        const standaloneCeli =
+            Number.isInteger(Number(args?.birthYear)) && Number.isInteger(Number(args?.arrivalYear))
+                ? {
+                      totalRoom: engines.calculateCeliRoom(Number(args.birthYear), Number(args.arrivalYear), year),
+                      availableRoom: engines.calculateCeliAvailableRoom(
+                          Number(args.birthYear),
+                          Number(args.arrivalYear),
+                          year,
+                          Number(args?.currentCeliBalance) || 0,
+                      ),
+                  }
+                : null;
+
+        return {
+            currency: 'CAD',
+            year,
+            taxBaseYear: engines.TAX_BASE_YEAR,
+            grossAnnualIncome: Math.round(grossAnnual),
+            taxableInvestmentIncome: Math.round(Math.max(0, totalTaxableIncome - sum((r) => r.grossAnnual))),
+            taxFederal: Math.round(sum((r) => r.report.fedTax)),
+            taxQuebec: Math.round(sum((r) => r.report.qcTax)),
+            totalTax: Math.round(totalTax),
+            marginalRatePct: Number((topMarginal * 100).toFixed(1)),
+            averageRatePct: totalTaxableIncome > 0 ? Number(((totalTax / totalTaxableIncome) * 100).toFixed(1)) : 0,
+            netSalaryIncome: Math.round(netSalaryAnnual),
+            netSalaryMonthly: Math.round(netSalaryAnnual / 12),
+            payrollDeductions: {
+                rrq: Math.round(sum((r) => r.report.rrq)),
+                rqap: Math.round(sum((r) => r.report.rqap)),
+                ae: Math.round(sum((r) => r.report.ae)),
+            },
+            perUser: perUserReports.map((r) => ({
+                name: r.name,
+                grossAnnual: r.grossAnnual,
+                totalTax: Math.round(r.report.totalTax),
+                marginalRatePct: Number((r.report.marginalRate * 100).toFixed(1)),
+                averageRatePct: Number(r.report.averageRate.toFixed(1)),
+                withholdings: {
+                    federal: Math.round(r.report.fedTax),
+                    quebec: Math.round(r.report.qcTax),
+                    rrq: Math.round(r.report.rrq),
+                    rqap: Math.round(r.report.rqap),
+                    ae: Math.round(r.report.ae),
+                },
+            })),
+            celiRoomRemaining: Math.round(celiRoomRemaining),
+            reerRoomRemaining: Math.round(reerRoomRemaining),
+            currentBalances: {
+                celi: Math.round(breakdown.celi),
+                reer: Math.round(breakdown.reer),
+                celiapp: Math.round(breakdown.celiapp),
+            },
+            realMonthlyAverages: realAverages,
+            standaloneCeli,
+        };
+    }
+
+    if (name === 'financeai_simulate_trajectory') {
+        const appState = buildNormalizedAppState(extracted);
+        const yearsRaw = Number(args?.years);
+        const years = Number.isInteger(yearsRaw) && yearsRaw >= 1 && yearsRaw <= 50 ? yearsRaw : 20;
+        const scenario = ['BASE', 'LIBERTE_55', 'STRESS', 'COMPOUND_STRESS'].includes(String(args?.scenario))
+            ? String(args.scenario)
+            : 'BASE';
+        const stratType = scenario === 'STRESS' ? 'COMPOUND_STRESS' : scenario;
+        const monteCarlo = args?.monteCarlo === true;
+        const includeSeries = args?.includeSeries === true;
+
+        const baseParams = engines.buildSimulationParamsFromState(appState);
+        baseParams.projection = { ...baseParams.projection, years };
+        const baseResult = engines.calculateFutureProjection(
+            baseParams,
+            monteCarlo,
+            0,
+            stratType === 'BASE' ? undefined : [stratType],
+        );
+        const chartData = baseResult.chartData ?? [];
+        const last = chartData[chartData.length - 1];
+        const fireAge = engines.fireAgeOf(chartData);
+
+        let whatIfComparison = null;
+        if (Array.isArray(args?.whatIfChanges) && args.whatIfChanges.length > 0) {
+            const applied = engines.applyWhatIfChanges(appState, args.whatIfChanges);
+            const wfInputs = engines.deriveSimulationInputsFromState(applied.state);
+            const wfParams = engines.buildSimulationParams({
+                ...wfInputs,
+                calculatedMonthlySavings: wfInputs.calculatedMonthlySavings + applied.monthlySavingsDelta,
+            });
+            wfParams.projection = { ...wfParams.projection, years };
+            const wfResult = engines.calculateFutureProjection(
+                wfParams,
+                monteCarlo,
+                0,
+                stratType === 'BASE' ? undefined : [stratType],
+            );
+            const wfChart = wfResult.chartData ?? [];
+            const wfLast = wfChart[wfChart.length - 1];
+            const wfNom = Math.round(wfLast?.NetWorth ?? wfResult.finalNetWorth ?? 0);
+            const baseNom = Math.round(last?.NetWorth ?? baseResult.finalNetWorth ?? 0);
+            whatIfComparison = {
+                applied: applied.applied,
+                assumptions: applied.assumptions,
+                baselineFinalNetWorthNominal: baseNom,
+                whatIfFinalNetWorthNominal: wfNom,
+                deltaNominal: wfNom - baseNom,
+                whatIfFireAge: engines.fireAgeOf(wfChart),
+                whatIfSurvivalRatePct: monteCarlo ? (wfResult.survivalRatePct ?? null) : null,
+            };
+        }
+
+        let realEstateEvaluation = null;
+        if (args?.realEstateScenario && typeof args.realEstateScenario === 'object') {
+            try {
+                const sc = args.realEstateScenario;
+                if (sc.goal && typeof sc.goal === 'object') {
+                    realEstateEvaluation = engines.evaluateRealEstateDecision({
+                        lastProjection: baseResult,
+                        debts: appState.debts ?? [],
+                        monthlyGrossIncome: (baseParams.baseGrossAnnual ?? 0) > 0 ? baseParams.baseGrossAnnual / 12 : null,
+                        retirementGoal: appState.retirementGoal ?? null,
+                        currentDateIso: DATE_STR_RE.test(today) ? today : undefined,
+                        ...sc,
+                    });
+                } else {
+                    const price = Number(sc.price ?? sc.propertyPrice ?? 0);
+                    const downPayment = Number(sc.downPayment ?? 0);
+                    const mortgageRate = Number(sc.mortgageRate ?? sc.annualInterestRate ?? 4.5);
+                    const amortization = Number(sc.amortization ?? 25);
+                    const currentRentMonthly = Number(sc.monthlyRent ?? sc.currentRentMonthly ?? 0);
+                    const purchaseDate = typeof sc.purchaseDate === 'string' && sc.purchaseDate
+                        ? sc.purchaseDate
+                        : `${(DATE_STR_RE.test(today) ? today : '2027-01-15').slice(0, 4)}-07-01`;
+                    const goal = {
+                        id: 'mcp_re_eval',
+                        name: typeof sc.name === 'string' ? sc.name : 'Scénario immobilier',
+                        isActive: true,
+                        isOwned: false,
+                        purchaseDate,
+                        price,
+                        downPayment,
+                        mortgageRate,
+                        amortization,
+                        totalClosingCosts: Number(sc.totalClosingCosts ?? 0),
+                        monthlyPayment: Number(sc.monthlyPayment ?? 0),
+                        unrecoverableMonthly: Number(sc.unrecoverableMonthly ?? 0),
+                        isPrimaryResidence: sc.isPrimaryResidence !== false,
+                        municipality: sc.municipality ?? 'montreal',
+                        isFirstTimeBuyer: sc.isFirstTimeBuyer === true,
+                        isNewConstruction: sc.isNewConstruction === true,
+                    };
+                    realEstateEvaluation = engines.evaluateRealEstateDecision({
+                        goal,
+                        lastProjection: baseResult,
+                        debts: appState.debts ?? [],
+                        monthlyGrossIncome: (baseParams.baseGrossAnnual ?? 0) > 0 ? baseParams.baseGrossAnnual / 12 : null,
+                        currentRentMonthly,
+                        retirementGoal: appState.retirementGoal ?? null,
+                        currentDateIso: DATE_STR_RE.test(today) ? today : undefined,
+                    });
+                }
+            } catch (err) {
+                realEstateEvaluation = { error: err instanceof Error ? err.message : 'invalid_real_estate_scenario' };
+            }
+        }
+
+        return {
+            currency: 'CAD',
+            scenario,
+            horizonYears: years,
+            strategyName: baseResult.strategyName ?? null,
+            finalNetWorthNominal: Math.round(last?.NetWorth ?? baseResult.finalNetWorth ?? 0),
+            finalNetWorthReal: Math.round(last?.realNetWorth ?? baseResult.finalNetWorth ?? 0),
+            estateNetWorth: Math.round(baseResult.estateNetWorth ?? baseResult.finalNetWorth ?? 0),
+            fireNumber: Math.round(baseResult.fireNumber ?? 0),
+            fireAge,
+            minNetWorth: Math.round(baseResult.minNetWorth ?? 0),
+            shortfallRate: Number((baseResult.shortfallRate ?? 0).toFixed(3)),
+            monteCarlo: monteCarlo
+                ? {
+                      successProbabilityPct: baseResult.survivalRatePct ?? null,
+                      financialVitalityIndex: baseResult.fvi ?? null,
+                  }
+                : null,
+            whatIfComparison,
+            realEstateEvaluation,
+            ...(includeSeries ? { yearlySeries: engines.extractYearlySeries(chartData) } : {}),
+        };
     }
 
     if (name === 'financeai_manage_transaction') {
@@ -586,18 +879,22 @@ async function executerOutilFinance(name, args, ctx) {
                     if (!payee || !Number.isFinite(amount)) {
                         throw new Error('payee et amount valides requis.');
                     }
+                    const autoCat = engines.ruleCategorize(payee) ?? 'Non catégorisé';
+                    const category = typeof args?.category === 'string' && args.category.trim()
+                        ? args.category.trim()
+                        : autoCat;
                     const tx = {
                         id: args?.id ? String(args.id) : `mcp_${nowMs}_${Math.floor(Math.random() * 1000)}`,
                         date: dateStr,
                         payee,
                         amount,
-                        category: typeof args?.category === 'string' && args.category.trim() ? args.category.trim() : 'Non catégorisé',
+                        category,
                         note: typeof args?.note === 'string' ? args.note.trim() : '',
                         accountName: typeof args?.accountName === 'string' ? args.accountName.trim() : 'Manuel',
                         source: 'manual',
                         status: 'manual',
                         isVerified: args?.isVerified !== false,
-                        isTransfer: Boolean(args?.isTransfer),
+                        isTransfer: args?.isTransfer !== undefined ? Boolean(args.isTransfer) : category === 'Transfert',
                     };
                     arr.unshift(tx);
                     return { nextList: arr, item: tx };
@@ -745,54 +1042,167 @@ async function executerOutilFinance(name, args, ctx) {
         }
         const target = String(args?.target ?? '');
         const action = String(args?.action ?? 'upsert');
-        if (!['asset', 'debt', 'retirement', 'goal'].includes(target)) {
+        const allowedTargets = [
+            'asset',
+            'debt',
+            'retirement',
+            'goal',
+            'real_estate',
+            'life_event',
+            'child',
+            'travel',
+            'config',
+            'manual_cash',
+        ];
+        if (!allowedTargets.includes(target)) {
             throw new Error('target wealth invalide.');
         }
+        if (!['upsert', 'delete'].includes(action)) {
+            throw new Error('action wealth invalide.');
+        }
+
         return await ctx.mutateWorkspace(async ({ stateObj }) => {
+            const patch = args?.patch && typeof args.patch === 'object' ? args.patch : {};
+            const lookupKey = String(args?.id ?? args?.name ?? patch?.id ?? patch?.name ?? '').trim();
+
             if (target === 'retirement') {
-                const patch = args?.patch && typeof args.patch === 'object' ? args.patch : {};
                 stateObj.retirementGoal = { ...(stateObj.retirementGoal ?? {}), ...patch };
                 return { target, action: 'upsert', retirementGoal: stateObj.retirementGoal };
             }
-            if (target === 'goal') {
-                const list = Array.isArray(stateObj.financialGoals) ? [...stateObj.financialGoals] : [];
-                const gid = String(args?.id ?? args?.name ?? '');
-                const idx = list.findIndex((g) => String(g?.id ?? '') === gid || String(g?.name ?? '') === gid);
-                if (action === 'delete') {
-                    if (idx >= 0) list.splice(idx, 1);
-                    stateObj.financialGoals = list;
-                    return { target, action, id: gid };
+            if (target === 'config') {
+                const prevCfg = stateObj.config && typeof stateObj.config === 'object' ? stateObj.config : {};
+                stateObj.config = {
+                    ...prevCfg,
+                    ...patch,
+                    ...(Array.isArray(patch.users) ? { users: patch.users } : {}),
+                };
+                return { target, action: 'upsert', config: stateObj.config };
+            }
+            if (target === 'manual_cash') {
+                const prevProj = stateObj.projection && typeof stateObj.projection === 'object' ? stateObj.projection : {};
+                const manualCashVal = args?.manualCash !== undefined ? Number(args.manualCash) : Number(patch?.manualCash);
+                const useManual = args?.useManualBalances !== undefined
+                    ? Boolean(args.useManualBalances)
+                    : (patch?.useManualBalances !== undefined ? Boolean(patch.useManualBalances) : true);
+                if (useManual && !Number.isFinite(manualCashVal)) {
+                    throw new Error('manualCash valide requis.');
                 }
-                const patch = args?.patch && typeof args.patch === 'object' ? args.patch : {};
+                stateObj.projection = {
+                    ...prevProj,
+                    useManualBalances: useManual,
+                    ...(Number.isFinite(manualCashVal) ? { manualCash: manualCashVal } : {}),
+                };
+                return {
+                    target,
+                    action: 'upsert',
+                    useManualBalances: stateObj.projection.useManualBalances,
+                    manualCash: stateObj.projection.manualCash ?? null,
+                };
+            }
+
+            if (target === 'real_estate') {
+                const list = Array.isArray(stateObj.realEstateGoals) ? [...stateObj.realEstateGoals] : [];
+                const match = (g) => (lookupKey && (String(g?.id ?? '') === lookupKey || String(g?.name ?? '') === lookupKey));
+                if (action === 'delete') {
+                    const res = deleteByIdOrName(list, match);
+                    stateObj.realEstateGoals = res.nextList;
+                    return { target, action, id: lookupKey, deleted: res.deleted };
+                }
                 const item = {
-                    ...(idx >= 0 ? list[idx] : { id: args?.id ? String(args.id) : `goal_${Date.now()}` }),
+                    id: lookupKey || `re_${Date.now()}`,
                     ...(typeof args?.name === 'string' ? { name: args.name } : {}),
                     ...patch,
                 };
-                if (idx >= 0) list[idx] = item;
-                else list.push(item);
-                stateObj.financialGoals = list;
+                stateObj.realEstateGoals = upsertByIdOrName(list, item, match);
                 return { target, action, item };
             }
-            if (target === 'debt') {
-                const list = Array.isArray(stateObj.debts) ? [...stateObj.debts] : [];
-                const did = String(args?.id ?? args?.name ?? '');
-                const idx = list.findIndex((d) => String(d?.id ?? '') === did || String(d?.name ?? '') === did);
+
+            if (target === 'life_event') {
+                const list = Array.isArray(stateObj.lifeEvents) ? [...stateObj.lifeEvents] : [];
+                const match = (ev) => (lookupKey && (String(ev?.id ?? '') === lookupKey || String(ev?.name ?? '') === lookupKey));
                 if (action === 'delete') {
-                    if (idx >= 0) list.splice(idx, 1);
-                    stateObj.debts = list;
-                    return { target, action, id: did };
+                    const res = deleteByIdOrName(list, match);
+                    stateObj.lifeEvents = res.nextList;
+                    return { target, action, id: lookupKey, deleted: res.deleted };
                 }
                 const item = {
-                    ...(idx >= 0 ? list[idx] : { id: args?.id ? String(args.id) : `debt_${Date.now()}` }),
+                    id: lookupKey || `le_${Date.now()}`,
+                    ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                    ...patch,
+                };
+                stateObj.lifeEvents = upsertByIdOrName(list, item, match);
+                return { target, action, item };
+            }
+
+            if (target === 'child') {
+                const list = Array.isArray(stateObj.childGoals) ? [...stateObj.childGoals] : [];
+                const match = (c) => (lookupKey && (String(c?.id ?? '') === lookupKey || String(c?.name ?? '') === lookupKey));
+                if (action === 'delete') {
+                    const res = deleteByIdOrName(list, match);
+                    stateObj.childGoals = res.nextList;
+                    return { target, action, id: lookupKey, deleted: res.deleted };
+                }
+                const item = {
+                    id: lookupKey || `child_${Date.now()}`,
+                    ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                    ...patch,
+                };
+                stateObj.childGoals = upsertByIdOrName(list, item, match);
+                if (stateObj.childGoals.length > 0) stateObj.childGoal = stateObj.childGoals[0];
+                return { target, action, item };
+            }
+
+            if (target === 'travel') {
+                const list = Array.isArray(stateObj.travelGoals) ? [...stateObj.travelGoals] : [];
+                const match = (tr) => (lookupKey && (String(tr?.id ?? '') === lookupKey || String(tr?.name ?? '') === lookupKey));
+                if (action === 'delete') {
+                    const res = deleteByIdOrName(list, match);
+                    stateObj.travelGoals = res.nextList;
+                    return { target, action, id: lookupKey, deleted: res.deleted };
+                }
+                const item = {
+                    id: lookupKey || `travel_${Date.now()}`,
+                    ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                    ...patch,
+                };
+                stateObj.travelGoals = upsertByIdOrName(list, item, match);
+                return { target, action, item };
+            }
+
+            if (target === 'goal') {
+                const list = Array.isArray(stateObj.financialGoals) ? [...stateObj.financialGoals] : [];
+                const match = (g) => (lookupKey && (String(g?.id ?? '') === lookupKey || String(g?.name ?? '') === lookupKey));
+                if (action === 'delete') {
+                    const res = deleteByIdOrName(list, match);
+                    stateObj.financialGoals = res.nextList;
+                    return { target, action, id: lookupKey, deleted: res.deleted };
+                }
+                const item = {
+                    id: lookupKey || `goal_${Date.now()}`,
+                    ...(typeof args?.name === 'string' ? { name: args.name } : {}),
+                    ...patch,
+                };
+                stateObj.financialGoals = upsertByIdOrName(list, item, match);
+                return { target, action, item };
+            }
+
+            if (target === 'debt') {
+                const list = Array.isArray(stateObj.debts) ? [...stateObj.debts] : [];
+                const match = (d) => (lookupKey && (String(d?.id ?? '') === lookupKey || String(d?.name ?? '') === lookupKey));
+                if (action === 'delete') {
+                    const res = deleteByIdOrName(list, match);
+                    stateObj.debts = res.nextList;
+                    return { target, action, id: lookupKey, deleted: res.deleted };
+                }
+                const item = {
+                    id: lookupKey || `debt_${Date.now()}`,
                     ...(typeof args?.name === 'string' ? { name: args.name } : {}),
                     ...(typeof args?.balance === 'number' ? { balance: args.balance } : {}),
                     ...(typeof args?.interestRate === 'number' ? { interestRate: args.interestRate } : {}),
                     ...(typeof args?.minimumPayment === 'number' ? { minimumPayment: args.minimumPayment } : {}),
+                    ...patch,
                 };
-                if (idx >= 0) list[idx] = item;
-                else list.push(item);
-                stateObj.debts = list;
+                stateObj.debts = upsertByIdOrName(list, item, match);
                 return { target, action, item };
             }
 
@@ -817,6 +1227,7 @@ async function executerOutilFinance(name, args, ctx) {
                 ...(typeof args?.currentPrice === 'number' ? { currentPrice: args.currentPrice } : {}),
                 ...(typeof args?.currency === 'string' ? { currency: args.currency } : {}),
                 ...(typeof args?.account === 'string' ? { account: args.account } : {}),
+                ...patch,
             };
             if (idx >= 0) list[idx] = item;
             else list.push(item);
@@ -825,260 +1236,216 @@ async function executerOutilFinance(name, args, ctx) {
         });
     }
 
+    if (name === 'financeai_batch_ingest') {
+        const dryRun = args?.dryRun !== false;
+        const mode = args?.mode ?? (args?.document ? 'document' : undefined);
+        if (!['bank_csv', 'broker_csv', 'document'].includes(String(mode))) {
+            throw new Error('mode requis : bank_csv, broker_csv ou document.');
+        }
+
+        let preview;
+        let canonicalPayload;
+        if (mode === 'bank_csv') {
+            const csv = typeof args?.csv === 'string' ? args.csv : '';
+            if (!csv.trim()) throw new Error('csv requis pour mode=bank_csv.');
+            const parsed = engines.parseBankCsv(csv);
+            const categorized = (parsed.transactions ?? []).map((t) => {
+                const ruleCat = engines.ruleCategorize(t.payee || '');
+                const category = ruleCat ?? t.category ?? 'Non catégorisé';
+                return {
+                    ...t,
+                    category,
+                    isTransfer: category === 'Transfert' || Boolean(t.isTransfer),
+                };
+            });
+            const transferDet = engines.applyTransferDetection(categorized);
+            canonicalPayload = { mode, csv };
+            preview = {
+                mode,
+                parsedCount: transferDet.transactions.length,
+                skippedLines: parsed.skipped,
+                transfersMarkedCount: transferDet.report.markedCount,
+                sample: transferDet.transactions.slice(0, 10).map((t) => ({
+                    date: t.date,
+                    payee: t.payee,
+                    amount: t.amount,
+                    category: t.category,
+                    isTransfer: t.isTransfer,
+                })),
+            };
+        } else if (mode === 'broker_csv') {
+            const csv = typeof args?.csv === 'string' ? args.csv : '';
+            if (!csv.trim()) throw new Error('csv requis pour mode=broker_csv.');
+            const parsed = engines.parseBrokerCsv(csv);
+            const newAssets = engines.holdingsToAssets(parsed.holdings ?? []);
+            canonicalPayload = { mode, csv };
+            preview = {
+                mode,
+                holdingsCount: newAssets.length,
+                skippedLines: parsed.skipped,
+                sample: newAssets.slice(0, 10).map((a) => ({
+                    symbol: a.symbol,
+                    accountType: a.accountType,
+                    quantity: a.quantity,
+                    currentPrice: a.currentPrice,
+                    currency: a.currency,
+                })),
+            };
+        } else {
+            const doc = args?.document;
+            if (!doc || typeof doc !== 'object' || typeof doc.kind !== 'string') {
+                throw new Error('document.kind requis pour mode=document.');
+            }
+            const appState = buildNormalizedAppState(extracted);
+            const sim = engines.applyDocument(appState, doc);
+            canonicalPayload = { mode, document: doc };
+            preview = {
+                mode,
+                kind: doc.kind,
+                summary: sim.summary,
+                changes: sim.changes,
+            };
+        }
+
+        const argsHash = createHash('sha256').update(JSON.stringify(canonicalPayload)).digest('hex');
+
+        if (dryRun) {
+            if (typeof ctx.issueConfirmToken !== 'function') {
+                throw new Error('confirm_token_unavailable');
+            }
+            const issued = await ctx.issueConfirmToken({
+                action: 'financeai_batch_ingest',
+                argsHash,
+                appId: 'financeai',
+                ttlSeconds: 180,
+            });
+            return {
+                dryRun: true,
+                confirmToken: issued.confirmToken,
+                ttlSeconds: issued.ttlSeconds,
+                expiresAtIso: issued.expiresAtIso,
+                preview,
+            };
+        }
+
+        const confirmToken = String(args?.confirmToken ?? '').trim();
+        if (!confirmToken) {
+            throw new Error('confirmToken requis lorsque dryRun=false (exécute d’abord dryRun=true).');
+        }
+        if (typeof ctx.verifyAndConsumeConfirmToken !== 'function') {
+            throw new Error('confirm_token_unavailable');
+        }
+        const verified = await ctx.verifyAndConsumeConfirmToken({
+            confirmToken,
+            action: 'financeai_batch_ingest',
+            argsHash,
+            appId: 'financeai',
+        });
+        if (!verified.ok) {
+            throw new Error(`confirmToken invalide ou expiré (${verified.reason}).`);
+        }
+
+        if (typeof ctx.mutateWorkspace !== 'function') {
+            throw new Error('mutation_unavailable');
+        }
+        const mutation = await ctx.mutateWorkspace(async ({ stateObj, transactionsSharded, monthContext }) => {
+            if (mode === 'bank_csv') {
+                const parsed = engines.parseBankCsv(canonicalPayload.csv);
+                const categorized = (parsed.transactions ?? []).map((t) => {
+                    const ruleCat = engines.ruleCategorize(t.payee || '');
+                    const category = ruleCat ?? t.category ?? 'Non catégorisé';
+                    return {
+                        ...t,
+                        category,
+                        isTransfer: category === 'Transfert' || Boolean(t.isTransfer),
+                    };
+                });
+                const transferDet = engines.applyTransferDetection(categorized);
+                if (transactionsSharded) {
+                    const byMonth = new Map();
+                    for (const tx of transferDet.transactions) {
+                        const mk = String(tx.date ?? '').slice(0, 7);
+                        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mk)) continue;
+                        const bucket = byMonth.get(mk) ?? [];
+                        bucket.push(tx);
+                        byMonth.set(mk, bucket);
+                    }
+                    let addedCount = 0;
+                    for (const [mk, txs] of byMonth.entries()) {
+                        const mData = await monthContext.loadMonth(mk);
+                        const merged = mergeTransactionsIntoShards(mData.transactions, txs);
+                        addedCount += merged.length - mData.transactions.length;
+                        await monthContext.saveMonth(mk, merged, mData.updateTime);
+                    }
+                    return { mode, storage: 'sharded', addedCount, monthsUpdated: byMonth.size };
+                }
+                const prev = Array.isArray(stateObj.transactions) ? stateObj.transactions : [];
+                const merged = mergeTransactionsIntoShards(prev, transferDet.transactions);
+                stateObj.transactions = merged;
+                return { mode, storage: 'workspace', addedCount: merged.length - prev.length };
+            }
+
+            if (mode === 'broker_csv') {
+                const parsed = engines.parseBrokerCsv(canonicalPayload.csv);
+                const newAssets = engines.holdingsToAssets(parsed.holdings ?? []);
+                let list = Array.isArray(stateObj.assets) ? [...stateObj.assets] : [];
+                for (const a of newAssets) {
+                    const sym = String(a.symbol ?? '').toUpperCase();
+                    list = upsertByIdOrName(
+                        list,
+                        a,
+                        (x) => String(x?.symbol ?? '').toUpperCase() === sym && String(x?.accountType ?? '') === String(a.accountType ?? ''),
+                    );
+                }
+                stateObj.assets = list;
+                return { mode, importedHoldings: newAssets.length };
+            }
+
+            const appState = buildNormalizedAppState({ rawState: stateObj });
+            const applied = engines.applyDocument(appState, canonicalPayload.document);
+            Object.assign(stateObj, applied.nextState);
+            delete stateObj.apiKeys;
+            return {
+                mode,
+                kind: canonicalPayload.document.kind,
+                summary: applied.summary,
+                changes: applied.changes,
+            };
+        });
+
+        return {
+            dryRun: false,
+            applied: true,
+            ...mutation,
+        };
+    }
+
     return null;
 }
 
+const DATE_STR_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 export async function traiterMcpFinance(request, opts = {}, ctx = {}) {
-    const { pathname, searchParams } = new URL(request.url);
-    if (request.method === 'OPTIONS') {
-        return new Response(null, { status: 204, headers: mcpCorsHeaders() });
-    }
-
-    const mcpToken = String(opts.mcpToken ?? '').trim();
-    const nowMs = (opts.now ?? Date.now)();
-    const issuer = resolverIssuer(request);
-
-    if (
-        pathname === '/.well-known/oauth-protected-resource' ||
-        pathname === '/.well-known/oauth-protected-resource/api/mcp'
-    ) {
-        return jsonOut({
-            resource: `${issuer}/api/mcp`,
-            authorization_servers: [issuer],
-            bearer_methods_supported: ['header'],
-        });
-    }
-
-    if (pathname === '/.well-known/oauth-authorization-server') {
-        return jsonOut({
-            issuer,
-            authorization_endpoint: `${issuer}/api/mcp/oauth/authorize`,
-            token_endpoint: `${issuer}/api/mcp/oauth/token`,
-            registration_endpoint: `${issuer}/api/mcp/oauth/register`,
-            response_types_supported: ['code'],
-            grant_types_supported: ['authorization_code', 'refresh_token'],
-            code_challenge_methods_supported: ['S256'],
-            token_endpoint_auth_methods_supported: ['client_secret_post', 'none'],
-            authorization_response_iss_parameter_supported: true,
-        });
-    }
-
-    if (!mcpToken) {
-        return jsonOut({ error: 'mcp_unconfigured' }, 503);
-    }
-
-    if (pathname === '/api/mcp/oauth/register') {
-        if (request.method !== 'POST') return jsonOut({ error: 'method_not_allowed' }, 405);
-        const body = await lireFormOuJson(request);
-        const redirectUris = Array.isArray(body?.redirect_uris) ? body.redirect_uris : [];
-        if (redirectUris.length === 0 || !redirectUris.every(redirectUriAdmisesFinance)) {
-            const rejectedOrigins = redirectUris
-                .filter((u) => !redirectUriAdmisesFinance(u))
-                .map((u) => {
-                    try {
-                        return new URL(String(u)).origin;
-                    } catch {
-                        return 'invalid-url';
-                    }
-                });
-            console.warn('[financeai-mcp] DCR rejected redirect origins:', rejectedOrigins);
-            return jsonOut({ error: 'invalid_redirect_uri' }, 400);
-        }
-        const clientId = randomUUID();
-        const clientSecret = verifierClientSecret(mcpToken, clientId);
-        return jsonOut(
-            {
-                client_id: clientId,
-                client_secret: clientSecret,
-                redirect_uris: redirectUris,
-                grant_types: ['authorization_code', 'refresh_token'],
-                response_types: ['code'],
-                token_endpoint_auth_method: 'client_secret_post',
-            },
-            201,
-        );
-    }
-
-    if (pathname === '/api/mcp/oauth/authorize') {
-        const htmlHeaders = {
-            'content-type': 'text/html; charset=utf-8',
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-            'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        };
-        if (request.method === 'GET') {
-            const p = {
-                response_type: searchParams.get('response_type') ?? '',
-                client_id: searchParams.get('client_id') ?? '',
-                redirect_uri: searchParams.get('redirect_uri') ?? '',
-                state: searchParams.get('state') ?? '',
-                code_challenge: searchParams.get('code_challenge') ?? '',
-                code_challenge_method: searchParams.get('code_challenge_method') ?? '',
-            };
-            if (
-                p.response_type !== 'code' ||
-                !p.client_id ||
-                !redirectUriAdmisesFinance(p.redirect_uri) ||
-                p.code_challenge_method !== 'S256' ||
-                !PKCE_RE.test(p.code_challenge)
-            ) {
-                return jsonOut({ error: 'invalid_request' }, 400);
-            }
-            return new Response(htmlConsentement(p), { status: 200, headers: htmlHeaders });
-        }
-        if (request.method === 'POST') {
-            const p = await lireFormOuJson(request);
-            if (!p || !p.client_id || !redirectUriAdmisesFinance(p.redirect_uri) || p.code_challenge_method !== 'S256' || !PKCE_RE.test(String(p.code_challenge ?? ''))) {
-                return jsonOut({ error: 'invalid_request' }, 400);
-            }
-            if (!p.cle || !sha256Equal(p.cle, mcpToken)) {
-                return new Response(htmlConsentement(p, 'Clé d’accès invalide.'), { status: 401, headers: htmlHeaders });
-            }
-            const code = signerCharge(mcpToken, {
-                t: 'code',
-                cid: String(p.client_id),
-                ru: String(p.redirect_uri),
-                cc: String(p.code_challenge),
-                jti: randomUUID(),
-                exp: nowMs + CODE_TTL_MS,
-            });
-            const redir = new URL(String(p.redirect_uri));
-            redir.searchParams.set('code', code);
-            redir.searchParams.set('iss', issuer);
-            if (p.state) redir.searchParams.set('state', String(p.state));
-            return new Response(null, {
-                status: 302,
-                headers: { location: redir.toString(), 'cache-control': 'no-store' },
-            });
-        }
-        return jsonOut({ error: 'method_not_allowed' }, 405);
-    }
-
-    if (pathname === '/api/mcp/oauth/token') {
-        if (request.method !== 'POST') return jsonOut({ error: 'method_not_allowed' }, 405);
-        const body = await lireFormOuJson(request);
-        if (!body) return jsonOut({ error: 'invalid_request' }, 400);
-        const grantType = String(body.grant_type ?? '');
-        const clientId = String(body.client_id ?? '');
-        if (!clientId) return jsonOut({ error: 'invalid_client' }, 400);
-        if (body.client_secret) {
-            const expectedSecret = verifierClientSecret(mcpToken, clientId);
-            if (!sha256Equal(String(body.client_secret), expectedSecret)) {
-                return jsonOut({ error: 'invalid_client' }, 401);
-            }
-        }
-
-        if (grantType === 'authorization_code') {
-            const code = verifierCharge(mcpToken, body.code, 'code', nowMs);
-            if (!code || code.cid !== clientId || code.ru !== String(body.redirect_uri ?? '')) {
-                return jsonOut({ error: 'invalid_grant' }, 400);
-            }
-            const verifier = String(body.code_verifier ?? '');
-            const derivedChallenge = createHash('sha256').update(verifier).digest('base64url');
-            if (!verifier || derivedChallenge !== code.cc) {
-                return jsonOut({ error: 'invalid_grant' }, 400);
-            }
-            if (!marquerCodeConsomme(code.jti, code.exp, nowMs)) {
-                return jsonOut({ error: 'invalid_grant' }, 400);
-            }
-            return jsonOut({
-                access_token: signerCharge(mcpToken, { t: 'acces', cid: clientId, jti: randomUUID(), exp: nowMs + ACCESS_TTL_MS }),
-                refresh_token: signerCharge(mcpToken, { t: 'rafraichissement', cid: clientId, jti: randomUUID(), exp: nowMs + REFRESH_TTL_MS }),
-                token_type: 'Bearer',
-                expires_in: Math.floor(ACCESS_TTL_MS / 1000),
-            });
-        }
-
-        if (grantType === 'refresh_token') {
-            const rt = verifierCharge(mcpToken, body.refresh_token, 'rafraichissement', nowMs);
-            if (!rt || rt.cid !== clientId) {
-                return jsonOut({ error: 'invalid_grant' }, 400);
-            }
-            return jsonOut({
-                access_token: signerCharge(mcpToken, { t: 'acces', cid: clientId, jti: randomUUID(), exp: nowMs + ACCESS_TTL_MS }),
-                refresh_token: signerCharge(mcpToken, { t: 'rafraichissement', cid: clientId, jti: randomUUID(), exp: nowMs + REFRESH_TTL_MS }),
-                token_type: 'Bearer',
-                expires_in: Math.floor(ACCESS_TTL_MS / 1000),
-            });
-        }
-
-        return jsonOut({ error: 'unsupported_grant_type' }, 400);
-    }
-
-    if (pathname !== '/api/mcp') {
-        return jsonOut({ error: 'not_found' }, 404);
-    }
-
-    if (request.method !== 'POST') {
-        return jsonOut({ error: 'method_not_allowed' }, 405, { allow: 'POST, OPTIONS' });
-    }
-
-    if (!estAutoriseMcp(request, mcpToken, nowMs)) {
-        return jsonOut(
-            { error: 'unauthorized' },
-            401,
-            { 'www-authenticate': `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource"` },
-        );
-    }
-
-    let rpc;
-    try {
-        rpc = JSON.parse(await request.text());
-    } catch {
-        return jsonOut(jsonRpcErr(null, -32700, 'Parse error'), 400);
-    }
-    if (!rpc || typeof rpc !== 'object' || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') {
-        return jsonOut(jsonRpcErr(null, -32600, 'Invalid Request'), 400);
-    }
-    if (!('id' in rpc) || rpc.id === undefined) {
-        return new Response(null, { status: 202, headers: mcpCorsHeaders() });
-    }
-
-    const id = rpc.id ?? null;
-    if (rpc.method === 'initialize') {
-        const reqVer = rpc.params?.protocolVersion;
-        const protocolVersion = typeof reqVer === 'string' && MCP_PROTOCOL_VERSIONS.includes(reqVer)
-            ? reqVer
-            : MCP_PROTOCOL_LATEST;
-        return jsonOut(jsonRpcOk(id, {
-            protocolVersion,
-            capabilities: { tools: {} },
-            serverInfo: { name: 'financeai', version: '1.0.0' },
-        }));
-    }
-    if (rpc.method === 'ping') {
-        return jsonOut(jsonRpcOk(id, {}));
-    }
-    if (rpc.method === 'tools/list') {
-        return jsonOut(jsonRpcOk(id, { tools: FINANCEAI_MCP_TOOLS }));
-    }
-    if (rpc.method === 'tools/call') {
-        const toolName = String(rpc.params?.name ?? '');
-        const toolArgs = rpc.params?.arguments && typeof rpc.params.arguments === 'object' ? rpc.params.arguments : {};
-        try {
-            const data = await executerOutilFinance(toolName, toolArgs, ctx);
-            if (!data) {
-                return jsonOut(jsonRpcOk(id, {
-                    content: [{ type: 'text', text: `Outil inconnu : ${toolName}` }],
-                    isError: true,
-                }));
-            }
-            return jsonOut(jsonRpcOk(id, {
-                content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-                isError: false,
-            }));
-        } catch (err) {
-            return jsonOut(jsonRpcOk(id, {
-                content: [{
-                    type: 'text',
-                    text: err instanceof Error && err.message
-                        ? err.message.slice(0, 300)
-                        : 'Impossible de lire les données FinanceAI pour le moment.',
-                }],
-                isError: true,
-            }));
-        }
-    }
-
-    return jsonOut(jsonRpcErr(id, -32601, `Method not found: ${rpc.method}`));
+    return handleMcpRequest(
+        request,
+        {
+            ...opts,
+            appId: 'financeai',
+            appName: 'FinanceAI',
+            version: '2.0.0',
+            tokenPrefix: 'fa',
+            defaultHost: 'finance.hubperso.com',
+            tools: FINANCEAI_MCP_TOOLS,
+            callTool: (toolName, toolArgs) => executerOutilFinance(toolName, toolArgs, ctx),
+        },
+        {
+            appId: 'financeai',
+            appName: 'FinanceAI',
+            version: '2.0.0',
+            tokenPrefix: 'fa',
+            defaultHost: 'finance.hubperso.com',
+            tools: FINANCEAI_MCP_TOOLS,
+            callTool: (toolName, toolArgs) => executerOutilFinance(toolName, toolArgs, ctx),
+        },
+    );
 }

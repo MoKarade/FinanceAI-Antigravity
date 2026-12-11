@@ -30,45 +30,49 @@ afterEach(() => {
     vi.unstubAllEnvs();
 });
 
-describe('requêtes vers Google Gemini', () => {
-    it('chat() par défaut (Gemini 2.5 Flash) : cible gemini-2.5-flash, plafond 4096, jamais de temperature', async () => {
-        await chat([{ role: 'user', content: 'salut' }], 'AIza-test');
+describe('requêtes vers /api/ai/generate', () => {
+    it('chat() par défaut (Gemini 4 Neon) : cible /api/ai/generate avec model=gemini-4-neon, plafond 4096, jamais de temperature', async () => {
+        await chat([{ role: 'user', content: 'salut' }], 'proxy-session');
         expect(appels).toHaveLength(1);
-        expect(appels[0].url).toContain(`models/${MODEL_SONNET}:generateContent`);
+        expect(appels[0].url).toBe('/api/ai/generate');
+        expect(appels[0].body.appId).toBe('financeai');
+        expect(appels[0].body.model).toBe(MODEL_SONNET);
         expect(appels[0].body.generationConfig).toEqual({ maxOutputTokens: 4096 });
         expect(appels[0].body).not.toHaveProperty('temperature');
-        expect(appels[0].body).not.toHaveProperty('model');
         expect(appels[0].body).not.toHaveProperty('max_tokens');
         expect(appels[0].body).not.toHaveProperty('thinking');
         expect(appels[0].body).not.toHaveProperty('output_config');
     });
 
-    it('chat() sur Gemini 2.5 Flash-Lite : cible gemini-2.5-flash-lite, plafond 4096, pensée désactivée (thinkingBudget: 0)', async () => {
-        await chat([{ role: 'user', content: 'salut' }], 'AIza-test', { model: MODEL_HAIKU });
+    it('chat() sur Gemini 4 Hydrogen : cible /api/ai/generate avec model=gemini-4-hydrogen, plafond 4096, pensée désactivée (thinkingBudget: 0)', async () => {
+        await chat([{ role: 'user', content: 'salut' }], 'proxy-session', { model: MODEL_HAIKU });
         expect(appels).toHaveLength(1);
-        expect(appels[0].url).toContain(`models/${MODEL_HAIKU}:generateContent`);
+        expect(appels[0].url).toBe('/api/ai/generate');
+        expect(appels[0].body.model).toBe(MODEL_HAIKU);
         expect(appels[0].body.generationConfig).toEqual({
             maxOutputTokens: 4096,
             thinkingConfig: { thinkingBudget: 0 },
         });
     });
 
-    it('analyzeBankStatement : cible Gemini 2.5 Flash, plafond 16000, sans temperature', async () => {
+    it('analyzeBankStatement : cible /api/ai/generate avec model=gemini-4-neon, plafond 16000, sans temperature', async () => {
         const file = new File(['%PDF-1.4 releve'], 'releve.pdf', { type: 'application/pdf' });
-        await analyzeBankStatement(file, 'AIza-test').catch(() => undefined);
+        await analyzeBankStatement(file, 'proxy-session').catch(() => undefined);
         expect(appels.length).toBeGreaterThan(0);
         for (const a of appels) {
-            expect(a.url).toContain(`models/${MODEL_SONNET}:generateContent`);
+            expect(a.url).toBe('/api/ai/generate');
+            expect(a.body.model).toBe(MODEL_SONNET);
             expect(a.body.generationConfig).toEqual({ maxOutputTokens: 16000 });
             expect(a.body).not.toHaveProperty('temperature');
         }
     });
 
-    it('analyzePayslip : cible Gemini 2.5 Flash, plafond 1024, sans temperature', async () => {
+    it('analyzePayslip : cible /api/ai/generate avec model=gemini-4-neon, plafond 1024, sans temperature', async () => {
         const file = new File(['%PDF-1.4 paie'], 'paie.pdf', { type: 'application/pdf' });
-        await analyzePayslip(file, 'AIza-test').catch(() => undefined);
+        await analyzePayslip(file, 'proxy-session').catch(() => undefined);
         expect(appels.length).toBeGreaterThan(0);
-        expect(appels[0].url).toContain(`models/${MODEL_SONNET}:generateContent`);
+        expect(appels[0].url).toBe('/api/ai/generate');
+        expect(appels[0].body.model).toBe(MODEL_SONNET);
         expect(appels[0].body.generationConfig).toEqual({ maxOutputTokens: 1024 });
         expect(appels[0].body).not.toHaveProperty('temperature');
     });

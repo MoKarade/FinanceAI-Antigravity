@@ -1,20 +1,17 @@
 // services/assistant/clientGemini.ts
 //
-// Client RÉEL de la boucle agentique : SDK officiel `@google/genai` (`models.generateContent`,
-// appel d'outils manuel — `automaticFunctionCalling` désactivé, c'est la boucle qui exécute).
-// Chargé paresseusement : le SDK n'entre dans le bundle qu'à la première question.
-// Sécurité : la clé vient UNIQUEMENT de `apiKeys.gemini` (IndexedDB chiffré), passée par l'appelant ;
-// aucun repli sur une variable d'environnement (elle finirait dans le bundle public).
+// Client RÉEL de la boucle agentique : route tous les appels via `/api/ai/generate`
+// (Firebase Auth Bearer JWT -> aiSpendGuard, ZERO appel direct navigateur à Gemini).
 // Coût : chaque réponse payée est signalée au compteur unique (`signalerUsageIa`).
 
-import type { Content } from '@google/genai';
+import { auth } from '../firebase/firebaseClient';
 import { BudgetIaMensuelAtteintError, signalerUsageIa, verifierBudgetIaMensuel } from '../aiChat/coutIa';
 import {
     buildGeminiModelCandidates,
-    cleanGeminiApiKey,
-    createLazyGoogleGenAI,
     isGeminiAuthError,
+    isGeminiAuthHttpError,
 } from '../aiChat/geminiCore';
+import { callAiGenerateProxy } from '../geminiClientAdapter';
 import type { ClientGemini, RequeteGemini, ReponseGemini } from './agentLoop';
 import type { DeclarationOutil } from './actionRegistry';
 
@@ -43,26 +40,53 @@ const NOMS_OUTILS_ESSENTIELS = new Set<string>([
     'modifier_configuration_menage',
 ]);
 
-export function creerClientGemini(apiKey: string): ClientGemini {
-    const cle = cleanGeminiApiKey(apiKey);
-    if (!cle) throw new Error('Clé API Google Gemini manquante.');
+export function creerClientGemini(apiKey = ''): ClientGemini {
+    if (!apiKey.trim() && !auth?.currentUser) {
+        throw new Error('Session Google ou accès IA requis.');
+    }
     return {
         async generer(req: RequeteGemini): Promise<ReponseGemini> {
             verifierBudgetIaMensuel();
-            const ai = await createLazyGoogleGenAI(cle);
 
             const appeler = async (modele: string, outils: DeclarationOutil[]): Promise<ReponseGemini> => {
-                const rep = await ai.models.generateContent({
-                    model: modele,
-                    contents: req.contenus as Content[],
-                    config: {
-                        systemInstruction: req.instructionSysteme,
-                        tools: outils.length > 0 ? [{ functionDeclarations: outils }] : undefined,
-                        automaticFunctionCalling: { disable: true },
-                        maxOutputTokens: 8192,
-                        abortSignal: req.signal,
+                const res = await callAiGenerateProxy(
+                    {
+                        model: modele,
+                        contents: req.contenus,
+                        ...(req.instructionSysteme
+                            ? { systemInstruction: { parts: [{ text: req.instructionSysteme }] } }
+                            : {}),
+                        generationConfig: { maxOutputTokens: 8192 },
+                        ...(outils.length > 0 ? { tools: [{ functionDeclarations: outils }] } : {}),
                     },
-                });
+                    req.signal,
+                );
+                if (!res.ok) {
+                    let detail = `HTTP ${res.status}`;
+                    let errorType: string | undefined;
+                    try {
+                        const errJson = (await res.json()) as { error?: { message?: string; type?: string } };
+                        if (errJson?.error?.message) detail = errJson.error.message;
+                        if (errJson?.error?.type) errorType = errJson.error.type;
+                    } catch {
+                        // ignore
+                    }
+                    if (res.status === 429 && errorType === 'budget_cap_reached') {
+                        throw new BudgetIaMensuelAtteintError(0, 5, new Date().toISOString().slice(0, 7));
+                    }
+                    const err = Object.assign(new Error(detail), { status: res.status });
+                    if (isGeminiAuthHttpError(res.status, detail)) throw err;
+                    throw err;
+                }
+                const raw = (await res.json()) as {
+                    response?: {
+                        candidates?: Array<{ content?: unknown; finishReason?: string }>;
+                        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+                    };
+                    candidates?: Array<{ content?: unknown; finishReason?: string }>;
+                    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+                };
+                const rep = raw?.response ?? raw;
                 const usage = rep.usageMetadata;
                 signalerUsageIa(modele, usage
                     ? { input_tokens: usage.promptTokenCount ?? null, output_tokens: usage.candidatesTokenCount ?? null }

@@ -8,14 +8,14 @@
 // nombres de jetons inventés).
 
 import type { GenerateContentResponse } from '@google/genai';
+import { auth } from './firebase/firebaseClient';
 import { MODEL_IDS } from './aiChat/models';
 import {
     GEMINI_FALLBACK_CASCADE,
     buildGeminiModelCandidates,
-    cleanGeminiApiKey,
     isGeminiAuthHttpError,
 } from './aiChat/geminiCore';
-import { verifierBudgetIaMensuel } from './aiChat/coutIa';
+import { BudgetIaMensuelAtteintError, verifierBudgetIaMensuel } from './aiChat/coutIa';
 
 type _GeminiOfficialResponse = GenerateContentResponse;
 
@@ -97,8 +97,40 @@ export interface GeminiCompatibleClient {
 }
 
 const GEMINI_DEFAULT_MODEL = MODEL_IDS.sonnet; // 'gemini-4-neon'
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const AI_GENERATE_ENDPOINT = '/api/ai/generate';
 const DEFAULT_MAX_RETRIES = 2;
+
+async function getFirebaseAiAuthHeaders(): Promise<Record<string, string>> {
+    try {
+        const user = auth?.currentUser;
+        if (user && typeof user.getIdToken === 'function') {
+            const token = await user.getIdToken();
+            if (token) return { Authorization: `Bearer ${token}` };
+        }
+    } catch {
+        // Hors session navigateur / test unitaire sans Auth initialisé
+    }
+    return {};
+}
+
+export async function callAiGenerateProxy(
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+): Promise<Response> {
+    const authHeaders = await getFirebaseAiAuthHeaders();
+    return fetch(AI_GENERATE_ENDPOINT, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+        },
+        body: JSON.stringify({
+            appId: 'financeai',
+            ...payload,
+        }),
+        signal,
+    });
+}
 
 /** Résout un identifiant de modèle (ou alias historique) vers le dernier modèle officiel Google Gemini. */
 function resoudreModeleGemini(model: string | undefined): string {
@@ -350,15 +382,36 @@ function estErreurModeleIndisponible(status: number, detail: string): boolean {
     return status === 429 && /limit:\s*0|free\s*tier|not\s+available\s+on\s+the\s+free/i.test(detail);
 }
 
-async function lireDetailErreurGemini(res: Response): Promise<string> {
+interface GeminiProxyErrorBody {
+    error?: {
+        type?: string;
+        code?: number;
+        message?: string;
+        status?: string;
+    };
+    reason?: string;
+    budget?: {
+        month?: string;
+        appSpendCad?: number;
+        appCapCad?: number;
+        totalCad?: number;
+        capCadGlobal?: number;
+    };
+}
+
+async function lireDetailErreurGemini(res: Response): Promise<{ detail: string; errorType?: string; budget?: GeminiProxyErrorBody['budget'] }> {
     let detail = `HTTP ${res.status}`;
+    let errorType: string | undefined;
+    let budget: GeminiProxyErrorBody['budget'];
     try {
-        const errJson = (await res.json()) as GeminiResponsePayload;
+        const errJson = (await res.json()) as GeminiProxyErrorBody;
         if (errJson?.error?.message) detail = errJson.error.message;
+        if (errJson?.error?.type) errorType = errJson.error.type;
+        if (errJson?.budget) budget = errJson.budget;
     } catch {
         // ignore JSON parse error on error body
     }
-    return detail;
+    return { detail, errorType, budget };
 }
 
 export interface TestCleGeminiResult {
@@ -370,22 +423,16 @@ export interface TestCleGeminiResult {
 }
 
 /**
- * Vérifie directement auprès de l'API Google Gemini (`v1beta`) si une clé API est active
- * en transmettant la clé uniquement dans l'en-tête HTTP `x-goog-api-key`.
+ * Vérifie que le relais serveur `/api/ai/generate` (Firebase Auth Bearer JWT -> aiSpendGuard)
+ * répond correctement, sans jamais appeler Google Gemini directement depuis le navigateur.
  */
 export async function testerCleApiGemini(
-    apiKey: string,
+    apiKey = '',
     signal?: AbortSignal,
 ): Promise<TestCleGeminiResult> {
-    const cleanKey = cleanGeminiApiKey(apiKey);
-    if (!cleanKey) {
-        return { ok: false, message: 'Aucune clé saisie.', cause: 'cle-refusee' };
+    if (!apiKey.trim() && !auth?.currentUser) {
+        return { ok: false, message: 'Connexion Google requise.', cause: 'cle-refusee' };
     }
-
-    const body = JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'OK' }] }],
-        generationConfig: { maxOutputTokens: 8 },
-    });
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(new Error('Délai dépassé')), 10_000);
@@ -398,19 +445,21 @@ export async function testerCleApiGemini(
     try {
         let lastModelError: { status: number; message: string } | null = null;
         for (const model of GEMINI_FALLBACK_CASCADE) {
-            const res = await fetch(`${GEMINI_API_BASE}/${model}:generateContent`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-goog-api-key': cleanKey,
+            const res = await callAiGenerateProxy(
+                {
+                    model,
+                    contents: [{ role: 'user', parts: [{ text: 'OK' }] }],
+                    generationConfig: { maxOutputTokens: 8 },
                 },
-                body,
-                signal: controller.signal,
-            });
+                controller.signal,
+            );
             if (res.ok) {
                 return { ok: true, model };
             }
-            const detail = await lireDetailErreurGemini(res);
+            const { detail, errorType } = await lireDetailErreurGemini(res);
+            if (errorType === 'budget_cap_reached') {
+                return { ok: false, status: 429, message: detail, cause: 'quota' };
+            }
             if (isGeminiAuthHttpError(res.status, detail)) {
                 return { ok: false, status: res.status, message: detail, cause: 'cle-refusee' };
             }
@@ -426,7 +475,7 @@ export async function testerCleApiGemini(
         return {
             ok: false,
             status: lastModelError?.status ?? 404,
-            message: lastModelError?.message ?? 'Aucun modèle Gemini disponible pour cette clé.',
+            message: lastModelError?.message ?? 'Aucun modèle Gemini disponible.',
             cause: 'modele',
         };
     } catch (err) {
@@ -445,7 +494,7 @@ export async function testerCleApiGemini(
 }
 
 async function appelerGeminiRest(
-    apiKey: string,
+    _apiKey: string,
     params: ParamsRequeteGemini,
     signal?: AbortSignal,
     maxRetries = DEFAULT_MAX_RETRIES,
@@ -455,13 +504,12 @@ async function appelerGeminiRest(
     }
     verifierBudgetIaMensuel();
 
-    const cleanKey = cleanGeminiApiKey(apiKey);
     const primaryModel = resoudreModeleGemini(params.model);
     const systemText = extraireSystemTexte(params.system);
     const contents = convertirMessagesPourGemini(params.messages ?? []);
     const geminiTools = convertirOutilsPourGemini(params.tools);
 
-    const buildBody = (includeThinkingConfig: boolean): Record<string, unknown> => {
+    const buildBody = (resolvedModel: string, includeThinkingConfig: boolean): Record<string, unknown> => {
         const generationConfig: Record<string, unknown> = {
             maxOutputTokens: params.max_tokens ?? 4096,
         };
@@ -469,6 +517,7 @@ async function appelerGeminiRest(
             generationConfig.thinkingConfig = { thinkingBudget: 0 };
         }
         const out: Record<string, unknown> = {
+            model: resolvedModel,
             contents,
             generationConfig,
         };
@@ -486,7 +535,6 @@ async function appelerGeminiRest(
 
     for (let modelIdx = 0; modelIdx < candidates.length; modelIdx++) {
         const resolvedModel = candidates[modelIdx]!;
-        const url = `${GEMINI_API_BASE}/${resolvedModel}:generateContent`;
         let includeThinkingConfig = params.thinking?.type === 'disabled';
 
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -496,15 +544,7 @@ async function appelerGeminiRest(
 
             let res: Response;
             try {
-                res = await fetch(url, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'x-goog-api-key': cleanKey,
-                    },
-                    body: JSON.stringify(buildBody(includeThinkingConfig)),
-                    signal,
-                });
+                res = await callAiGenerateProxy(buildBody(resolvedModel, includeThinkingConfig), signal);
             } catch (err) {
                 lastError = err;
                 if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -518,7 +558,14 @@ async function appelerGeminiRest(
             }
 
             if (!res.ok) {
-                const detail = await lireDetailErreurGemini(res);
+                const { detail, errorType, budget } = await lireDetailErreurGemini(res);
+                if (res.status === 429 && errorType === 'budget_cap_reached') {
+                    throw new BudgetIaMensuelAtteintError(
+                        budget?.appSpendCad ?? budget?.totalCad ?? 0,
+                        budget?.appCapCad ?? budget?.capCadGlobal ?? 5,
+                        budget?.month ?? new Date().toISOString().slice(0, 7),
+                    );
+                }
                 const httpErr = Object.assign(new Error(detail), { status: res.status });
                 if (isGeminiAuthHttpError(res.status, detail)) {
                     throw httpErr;
@@ -542,7 +589,8 @@ async function appelerGeminiRest(
                 throw httpErr;
             }
 
-            const data = (await res.json()) as GeminiResponsePayload;
+            const rawJson = (await res.json()) as GeminiResponsePayload & { response?: GeminiResponsePayload };
+            const data = rawJson?.response ?? rawJson;
             const candidate = data.candidates?.[0];
             const parts = candidate?.content?.parts;
 
@@ -630,9 +678,9 @@ async function appelerGeminiRest(
 
 /**
  * Crée un client compatible avec l'interface attendue par `services/gemini.ts`
- * qui route tous les appels directement vers l'API Google Gemini (`v1beta`).
+ * qui route tous les appels via `/api/ai/generate` (Firebase Auth Bearer JWT -> aiSpendGuard).
  */
-export function creerClientCompatibleGemini(apiKey: string): GeminiCompatibleClient {
+export function creerClientCompatibleGemini(apiKey = ''): GeminiCompatibleClient {
     const maxRetries = DEFAULT_MAX_RETRIES;
 
     const createFn = async (

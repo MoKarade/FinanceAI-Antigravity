@@ -1,13 +1,19 @@
-// [SEC-GEMINI-TRANSPORT] Transport direct vers l'API Google Gemini (`services/gemini.ts`).
-// La clé API est transmise dans l'en-tête HTTP `x-goog-api-key`, JAMAIS en paramètre d'URL (`?key=`),
-// pour éviter qu'elle n'apparaisse dans les journaux d'URL ou l'historique réseau.
+// [SEC-GEMINI-TRANSPORT] Transport serveur via `/api/ai/generate` (`services/gemini.ts`).
+// ZÉRO appel direct navigateur vers `generativelanguage.googleapis.com` et zéro clé API client
+// envoyée dans l'URL ou en en-tête `x-goog-api-key`. L'authentification passe par le jeton
+// Firebase Auth (`Authorization: Bearer ...`) vers `aiSpendGuard`.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { chat } from '../../services/gemini';
 import { testerCleApiGemini } from '../../services/geminiClientAdapter';
+import { auth } from '../../services/firebase/firebaseClient';
 
 const geminiMessage = () => new Response(JSON.stringify({
-    candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
-    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+    ok: true,
+    model: 'gemini-4-neon',
+    response: {
+        candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+    },
 }), { status: 200, headers: { 'content-type': 'application/json' } });
 
 let fetchSpy: ReturnType<typeof vi.fn>;
@@ -28,22 +34,28 @@ beforeEach(() => {
 afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
 });
 
-describe('gemini.ts — transport Google Gemini', () => {
-    it('chat() cible generativelanguage.googleapis.com avec x-goog-api-key en en-tête et sans clé dans l\'URL ni champs REST invalides', async () => {
-        const out = await chat([{ role: 'user', content: 'salut' }], 'AIzaSy-test-perso');
+describe('gemini.ts — transport via /api/ai/generate', () => {
+    it('chat() cible /api/ai/generate avec Bearer Firebase JWT, sans generativelanguage.googleapis.com ni x-goog-api-key', async () => {
+        const fakeUser = { getIdToken: vi.fn(async () => 'firebase-jwt-test-123') };
+        vi.spyOn(auth, 'currentUser', 'get').mockReturnValue(fakeUser as never);
+
+        const out = await chat([{ role: 'user', content: 'salut' }], '');
         expect(out).toBe('ok');
         expect(fetchSpy).toHaveBeenCalled();
         const call = fetchSpy.mock.calls[0] as unknown[];
         const url = targetOf(call);
-        expect(url).toContain('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent');
+        expect(url).toBe('/api/ai/generate');
+        expect(url).not.toContain('generativelanguage.googleapis.com');
         expect(url).not.toContain('key=');
-        expect(url).not.toContain('AIzaSy-test-perso');
         const h = headersOf(call);
-        expect(h.get('x-goog-api-key')).toBe('AIzaSy-test-perso');
+        expect(h.get('authorization')).toBe('Bearer firebase-jwt-test-123');
+        expect(h.get('x-goog-api-key')).toBeNull();
         const body = JSON.parse(String((call[1] as RequestInit | undefined)?.body ?? '{}'));
-        expect(body).not.toHaveProperty('model');
+        expect(body.appId).toBe('financeai');
+        expect(body.model).toBe('gemini-4-neon');
         expect(body).not.toHaveProperty('max_tokens');
         expect(body).not.toHaveProperty('thinking');
         expect(body).not.toHaveProperty('output_config');
@@ -55,10 +67,11 @@ describe('gemini.ts — transport Google Gemini', () => {
             .mockResolvedValueOnce(geminiMessage());
         vi.stubGlobal('fetch', fetchSpy);
 
-        const out = await chat([{ role: 'user', content: 'salut' }], 'AIzaSy-test-perso');
+        const out = await chat([{ role: 'user', content: 'salut' }], 'proxy-session');
         expect(out).toBe('ok');
         expect(fetchSpy).toHaveBeenCalledTimes(2);
-        expect(targetOf(fetchSpy.mock.calls[1] as unknown[])).toContain('gemini-4-hydrogen:generateContent');
+        const secondBody = JSON.parse(String((fetchSpy.mock.calls[1] as unknown[])[1] ? ((fetchSpy.mock.calls[1] as unknown[])[1] as RequestInit).body : '{}'));
+        expect(secondBody.model).toBe('gemini-4-hydrogen');
     });
 
     it('chat() et testerCleApiGemini() basculent automatiquement sur gemini-4-hydrogen si gemini-4-neon répond 429 palier gratuit (limit: 0)', async () => {
@@ -69,11 +82,12 @@ describe('gemini.ts — transport Google Gemini', () => {
             .mockResolvedValueOnce(geminiMessage());
         vi.stubGlobal('fetch', fetchSpy);
 
-        const out = await chat([{ role: 'user', content: 'salut' }], 'AIzaSy-test-gratuit');
+        const out = await chat([{ role: 'user', content: 'salut' }], 'proxy-session');
         expect(out).toBe('ok');
-        expect(targetOf(fetchSpy.mock.calls[1] as unknown[])).toContain('gemini-4-hydrogen:generateContent');
+        const secondBody = JSON.parse(String(((fetchSpy.mock.calls[1] as unknown[])[1] as RequestInit).body ?? '{}'));
+        expect(secondBody.model).toBe('gemini-4-hydrogen');
 
-        const verif = await testerCleApiGemini('AIzaSy-test-gratuit');
+        const verif = await testerCleApiGemini('proxy-session');
         expect(verif).toEqual({ ok: true, model: 'gemini-4-hydrogen' });
     });
 
@@ -83,38 +97,57 @@ describe('gemini.ts — transport Google Gemini', () => {
         );
         vi.stubGlobal('fetch', fetchSpy);
 
-        await expect(chat([{ role: 'user', content: 'salut' }], 'AIzaSy-invalide')).rejects.toThrow(/API key not valid/i);
+        await expect(chat([{ role: 'user', content: 'salut' }], 'proxy-session')).rejects.toThrow(/API key not valid/i);
         expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('testerCleApiGemini() valide une clé active via x-goog-api-key sans fuiter dans l\'URL', async () => {
-        const res = await testerCleApiGemini(' "AIzaSy-valid-key" ');
+    it('chat() échoue immédiatement sur 429 budget_cap_reached (aiSpendGuard)', async () => {
+        fetchSpy = vi.fn().mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({
+                    error: { type: 'budget_cap_reached', message: 'Monthly AI spend cap reached.' },
+                    budget: { month: '2026-12', appSpendCad: 5, appCapCad: 5 },
+                }),
+                { status: 429 },
+            ),
+        );
+        vi.stubGlobal('fetch', fetchSpy);
+
+        await expect(chat([{ role: 'user', content: 'salut' }], 'proxy-session')).rejects.toThrow(/Plafond mensuel IA atteint/i);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('testerCleApiGemini() passe par /api/ai/generate sans fuiter de clé dans l\'URL ni x-goog-api-key', async () => {
+        const res = await testerCleApiGemini('proxy-session');
         expect(res).toEqual({ ok: true, model: 'gemini-4-neon' });
         const call = fetchSpy.mock.calls[0] as unknown[];
-        expect(targetOf(call)).not.toContain('key=');
-        expect(headersOf(call).get('x-goog-api-key')).toBe('AIzaSy-valid-key');
+        expect(targetOf(call)).toBe('/api/ai/generate');
+        expect(headersOf(call).get('x-goog-api-key')).toBeNull();
     });
 
     it('chat() ignore les blocs thought: true de Gemini 4 pour ne retourner que la réponse finale', async () => {
         fetchSpy = vi.fn().mockResolvedValueOnce(
             new Response(
                 JSON.stringify({
-                    candidates: [{
-                        content: {
-                            parts: [
-                                { thought: true, text: 'Réflexion interne à ne pas mêler au JSON' },
-                                { text: '{"summary":"OK","proposals":[]}' },
-                            ],
-                        },
-                        finishReason: 'STOP',
-                    }],
+                    ok: true,
+                    response: {
+                        candidates: [{
+                            content: {
+                                parts: [
+                                    { thought: true, text: 'Réflexion interne à ne pas mêler au JSON' },
+                                    { text: '{"summary":"OK","proposals":[]}' },
+                                ],
+                            },
+                            finishReason: 'STOP',
+                        }],
+                    },
                 }),
                 { status: 200 },
             ),
         );
         vi.stubGlobal('fetch', fetchSpy);
 
-        const text = await chat([{ role: 'user', content: 'Optimise' }], 'AIzaSy-valid-key');
+        const text = await chat([{ role: 'user', content: 'Optimise' }], 'proxy-session');
         expect(text).toBe('{"summary":"OK","proposals":[]}');
     });
 });

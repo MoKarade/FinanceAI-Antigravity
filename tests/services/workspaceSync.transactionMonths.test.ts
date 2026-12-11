@@ -96,6 +96,7 @@ vi.mock('firebase/firestore', () => {
 });
 
 vi.mock('../../services/firebase/firebaseClient', () => ({
+    firebaseConfig: { projectId: 'test', apiKey: 'test', authDomain: 'test', appId: 'test' },
     app: {},
     db: {},
     auth: { currentUser: null },

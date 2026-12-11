@@ -12,11 +12,11 @@ import {
     type DocumentData,
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 import {
     app,
     db,
     auth,
+    firebaseConfig,
     googleProvider,
     OperationType,
     handleFirestoreError,

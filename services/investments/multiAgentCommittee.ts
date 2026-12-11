@@ -21,10 +21,10 @@ import { calculateFiscalReport } from '../../utils/tax';
 import { MESSAGE_IA_MODE_DISCRET } from '../messageErreurIa';
 import { signalerUsageIa, verifierBudgetIaMensuel } from '../aiChat/coutIa';
 import { MODEL_IDS } from '../aiChat/models';
+import { auth } from '../firebase/firebaseClient';
+import { callAiGenerateProxy } from '../geminiClientAdapter';
 import {
     buildGeminiModelCandidates,
-    cleanGeminiApiKey,
-    createLazyGoogleGenAI,
     isAbortError,
     isGeminiAuthError,
 } from '../aiChat/geminiCore';
@@ -731,10 +731,9 @@ function extractGroundingSources(rep: unknown): CommitteeSourceLink[] {
     return mergeSources(collected);
 }
 
-function createGeminiCommitteeRunner(apiKey: string): CommitteeAgentRunner {
-    const cleanKey = cleanGeminiApiKey(apiKey);
-    if (!cleanKey) {
-        throw new Error('Clé API Google Gemini manquante.');
+function createGeminiCommitteeRunner(apiKey = ''): CommitteeAgentRunner {
+    if (!apiKey.trim() && !auth?.currentUser) {
+        throw new Error('Session Google ou accès IA requis.');
     }
 
     return async (req: CommitteeAgentCallRequest): Promise<CommitteeAgentCallResponse> => {
@@ -742,21 +741,37 @@ function createGeminiCommitteeRunner(apiKey: string): CommitteeAgentRunner {
             throw req.signal.reason ?? new DOMException('Aborted', 'AbortError');
         }
         verifierBudgetIaMensuel();
-        const ai = await createLazyGoogleGenAI(cleanKey);
 
         const invokeOnce = async (modelId: string, withSearch: boolean): Promise<CommitteeAgentCallResponse> => {
-            const rep = await ai.models.generateContent({
-                model: modelId,
-                contents: req.prompt,
-                config: {
-                    systemInstruction: req.systemInstruction,
-                    tools: withSearch ? [{ googleSearch: {} }] : undefined,
-                    temperature: 0.25,
-                    maxOutputTokens: 2048,
-                    abortSignal: req.signal,
+            const res = await callAiGenerateProxy(
+                {
+                    model: modelId,
+                    contents: [{ role: 'user', parts: [{ text: req.prompt }] }],
+                    systemInstruction: { parts: [{ text: req.systemInstruction }] },
+                    generationConfig: { temperature: 0.25, maxOutputTokens: 2048 },
+                    ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
                 },
-            });
-
+                req.signal,
+            );
+            if (!res.ok) {
+                let detail = `HTTP ${res.status}`;
+                try {
+                    const errJson = (await res.json()) as { error?: { message?: string } };
+                    if (errJson?.error?.message) detail = errJson.error.message;
+                } catch {
+                    // ignore
+                }
+                throw Object.assign(new Error(detail), { status: res.status });
+            }
+            const raw = (await res.json()) as {
+                response?: {
+                    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> }; groundingMetadata?: unknown }>;
+                    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+                };
+                candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> }; groundingMetadata?: unknown }>;
+                usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+            };
+            const rep = raw?.response ?? raw;
             const usage = rep.usageMetadata;
             signalerUsageIa(
                 modelId,
@@ -767,9 +782,14 @@ function createGeminiCommitteeRunner(apiKey: string): CommitteeAgentRunner {
                       }
                     : null,
             );
+            const parts = rep.candidates?.[0]?.content?.parts ?? [];
+            const text = parts
+                .filter((p) => p.thought !== true && typeof p.text === 'string')
+                .map((p) => p.text ?? '')
+                .join('');
 
             return {
-                text: rep.text ?? '',
+                text,
                 sources: withSearch ? extractGroundingSources(rep) : [],
                 usedWebSearch: withSearch,
                 modelUsed: modelId,
@@ -1264,7 +1284,7 @@ export async function runMultiAgentCommittee(
     }
 
     const cleanKey = (options.apiKey || '').replace(/^["'\s]+|["'\s]+$/g, '');
-    const runner = options.agentRunner ?? (cleanKey ? createGeminiCommitteeRunner(cleanKey) : null);
+    const runner = options.agentRunner ?? ((cleanKey || auth?.currentUser) ? createGeminiCommitteeRunner(cleanKey) : null);
 
     if (!runner) {
         const agents: CommitteeAgentReport[] = (

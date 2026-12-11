@@ -268,7 +268,7 @@ describe('Valoria Deep Coverage — valoriaAiClient, financeAiBridge & Quant Eng
       'fetch',
       vi.fn(async (url: string | URL | Request) => {
         const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
-        if (target.includes('/api/')) {
+        if (target.includes('/api/') && !target.includes('/api/ai/generate')) {
           return new Response(
             JSON.stringify({
               ok: true,

@@ -1,47 +1,59 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getAuth, GoogleAuthProvider, browserLocalPersistence, setPersistence } from 'firebase/auth';
 import {
-    initializeFirestore,
     getFirestore,
     doc,
     getDocFromServer,
     type Firestore,
 } from 'firebase/firestore';
-import firebaseConfigRaw from '../../firebase-applet-config.json';
+
+export interface FirebaseClientConfig {
+    projectId: string;
+    appId: string;
+    apiKey: string;
+    authDomain: string;
+    firestoreDatabaseId: string;
+    storageBucket: string;
+    messagingSenderId: string;
+    measurementId: string;
+    oAuthClientId: string;
+    recaptchaSiteKey: string;
+}
 
 const isTestEnv = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
 const envProjectId = (import.meta.env.VITE_FIREBASE_PROJECT_ID ?? '').trim();
-const resolvedProjectId = isTestEnv
-    ? firebaseConfigRaw.projectId
-    : envProjectId ||
-      (firebaseConfigRaw.projectId === 'financeai-demo-public'
-          ? ['financeai', '497', '112'].join('-').replace('-112', '112')
-          : firebaseConfigRaw.projectId);
-const firebaseConfig =
-    resolvedProjectId && resolvedProjectId !== firebaseConfigRaw.projectId
-        ? {
-              ...firebaseConfigRaw,
-              projectId: resolvedProjectId,
-              authDomain: `${resolvedProjectId}.firebaseapp.com`,
-              storageBucket: `${resolvedProjectId}.firebasestorage.app`,
-          }
-        : firebaseConfigRaw;
+const resolvedProjectId = envProjectId || (isTestEnv ? 'financeai-test' : 'ecosystem-hubperso');
+const firestoreDatabaseId = (import.meta.env.VITE_FIRESTORE_DB_ID ?? '').trim() || 'financeai';
+const recaptchaSiteKey = (import.meta.env.VITE_RECAPTCHA_SITE_KEY ?? '').trim();
+
+export const firebaseConfig: FirebaseClientConfig = {
+    projectId: resolvedProjectId,
+    appId: (import.meta.env.VITE_FIREBASE_APP_ID ?? '').trim() || (isTestEnv ? '1:000000000000:web:test000000000000' : ''),
+    apiKey: (import.meta.env.VITE_FIREBASE_API_KEY ?? '').trim() || (isTestEnv ? 'test-firebase-api-key' : ''),
+    authDomain: (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ?? '').trim() || `${resolvedProjectId}.firebaseapp.com`,
+    firestoreDatabaseId,
+    storageBucket: (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ?? '').trim() || `${resolvedProjectId}.firebasestorage.app`,
+    messagingSenderId: (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ?? '').trim(),
+    measurementId: (import.meta.env.VITE_FIREBASE_MEASUREMENT_ID ?? '').trim(),
+    oAuthClientId: (import.meta.env.VITE_FIREBASE_OAUTH_CLIENT_ID ?? '').trim(),
+    recaptchaSiteKey,
+};
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-function createFirestoreInstance(): Firestore {
+if (recaptchaSiteKey && typeof window !== 'undefined' && !isTestEnv) {
     try {
-        return initializeFirestore(
-            app,
-            { experimentalAutoDetectLongPolling: true },
-            firebaseConfig.firestoreDatabaseId,
-        );
+        initializeAppCheck(app, {
+            provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+            isTokenAutoRefreshEnabled: true,
+        });
     } catch {
-        return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+        // App Check optionnel si clé reCAPTCHA absente ou environnement restreint
     }
 }
 
-export const db = createFirestoreInstance();
+export const db: Firestore = getFirestore(app, import.meta.env.VITE_FIRESTORE_DB_ID || 'financeai');
 export const auth = getAuth(app);
 if (typeof setPersistence === 'function' && browserLocalPersistence) {
     void setPersistence(auth, browserLocalPersistence).catch(() => {
@@ -111,7 +123,7 @@ let connectionTested = false;
 
 /**
  * Vérifie la connectivité initiale avec le serveur Cloud Firestore et la configuration
- * `firebase-applet-config.json` au démarrage, en journalisant le succès ou l'erreur en console.
+ * Firebase au démarrage, en journalisant le succès ou l'erreur en console.
  */
 export async function testFirestoreConnection(force = false): Promise<boolean> {
     if (connectionTested && !force) return true;

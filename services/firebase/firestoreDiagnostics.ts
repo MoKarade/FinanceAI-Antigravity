@@ -1,6 +1,5 @@
 import { doc, getDocFromServer } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
-import { app, db, auth } from './firebaseClient';
+import { app, db, auth, firebaseConfig, type FirebaseClientConfig } from './firebaseClient';
 import { logError } from '../errorLogger';
 
 interface FirebaseConfigValidationResult {
@@ -29,10 +28,10 @@ interface VerifyFirestoreDiagnosticOptions {
     /** Sonde serveur injectable pour les tests unitaires déterministes */
     serverProbe?: () => Promise<void>;
     /** Configuration injectable pour tester les cas de configuration invalide */
-    configOverride?: Partial<typeof firebaseConfig>;
+    configOverride?: Partial<FirebaseClientConfig>;
 }
 
-const REQUIRED_CONFIG_KEYS: Array<keyof typeof firebaseConfig> = [
+const REQUIRED_CONFIG_KEYS: Array<keyof FirebaseClientConfig> = [
     'projectId',
     'appId',
     'apiKey',
@@ -41,11 +40,11 @@ const REQUIRED_CONFIG_KEYS: Array<keyof typeof firebaseConfig> = [
 ];
 
 /**
- * Vérifie que la configuration `firebase-applet-config.json` contient toutes les clés requises
+ * Vérifie que la configuration Firebase contient toutes les clés requises
  * et qu'aucune valeur n'est vide ou égale au marqueur de remix (`remixed-project-id`).
  */
 export function validateFirebaseConfiguration(
-    config: Partial<typeof firebaseConfig> = firebaseConfig,
+    config: Partial<FirebaseClientConfig> = firebaseConfig,
 ): FirebaseConfigValidationResult {
     const missingOrInvalidFields: string[] = [];
 
@@ -83,7 +82,7 @@ function isServerRespondedPermissionDenied(error: unknown): boolean {
 
 /**
  * Utilitaire de diagnostic vérifiant la liaison entre le service Firestore centralisé
- * (`firestoreService`), la configuration Firebase (`firebase-applet-config.json`) et la
+ * (`firestoreService`), la configuration Firebase et la
  * connectivité avec le serveur Cloud Firestore, en journalisant le résultat dans la console.
  */
 export async function verifyFirestoreConnectionDiagnostic(
@@ -108,7 +107,7 @@ export async function verifyFirestoreConnectionDiagnostic(
         const latencyMs = Math.max(0, Date.now() - startedAt);
         const reason = !configCheck.valid
             ? `Champs Firebase manquants ou invalides : ${configCheck.missingOrInvalidFields.join(', ')}`
-            : 'Désalignement entre firestoreService et firebase-applet-config.json.';
+            : 'Désalignement entre firestoreService et la configuration Firebase.';
         const errorMessage = `[FirestoreDiagnostic] Échec de vérification de la configuration Firebase (${reason}). Please check your Firebase configuration.`;
 
         console.error(errorMessage, {

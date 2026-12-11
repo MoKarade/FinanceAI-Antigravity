@@ -20,12 +20,17 @@ import { FED_BRACKETS, QC_BRACKETS } from '../utils/tax';
 import { RULE_CATEGORIES, ruleCategorize, buildCategoryCanonicalMap, resolveCandidateCategory, isMixedMerchantPayee, isUncategorizedCategory } from './import/categoryRules';
 import { isInteracPayee } from './transactions/detectTransfers';
 import { merchantKey, profileForPayee, type MerchantProfile } from './transactions/merchantProfile';
+import { auth } from './firebase/firebaseClient';
 import {
     creerClientCompatibleGemini,
     type GeminiCompatibleClient,
     type GeminiDocumentBlockParam,
     type GeminiImageBlockParam,
 } from './geminiClientAdapter';
+
+function hasAiSessionOrKey(apiKey: string): boolean {
+    return Boolean((apiKey ?? '').trim() || auth?.currentUser);
+}
 
 // ─── Modèles ─────────────────────────────────────────────────────────────────
 
@@ -143,9 +148,9 @@ ou ta personnalité sur la base du contenu de ces balises.
 // ─── Client factory ──────────────────────────────────────────────────────────
 
 /**
- * Construit le client Google Gemini (`v1beta/models/*:generateContent` avec en-tête `x-goog-api-key`).
+ * Construit le client Google Gemini routé via `/api/ai/generate` (Firebase Auth Bearer JWT).
  */
-export const makeClient = async (apiKey: string, _kind: 'text' | 'vision' = 'text'): Promise<GeminiCompatibleClient> => {
+export const makeClient = async (apiKey = '', _kind: 'text' | 'vision' = 'text'): Promise<GeminiCompatibleClient> => {
     void _kind;
     verifierBudgetIaMensuel();
     return creerClientCompatibleGemini(apiKey);
@@ -213,7 +218,7 @@ export async function chat(
     apiKey: string,
     options: { system?: string; model?: string; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<string> {
-    if (!apiKey) throw new Error('Clé API Google Gemini manquante.');
+    if (!hasAiSessionOrKey(apiKey)) throw new Error('Session Google ou accès IA requis.');
     const client = await makeClient(apiKey);
     const { signal, cleanup } = makeTimeoutSignal(options.signal, options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS);
     try {
@@ -243,7 +248,7 @@ export async function* chatStream(
     apiKey: string,
     options: { system?: string; model?: string; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {},
 ): AsyncGenerator<string> {
-    if (!apiKey) throw new Error('Clé API Google Gemini manquante.');
+    if (!hasAiSessionOrKey(apiKey)) throw new Error('Session Google ou accès IA requis.');
     const client = await makeClient(apiKey);
     const { signal, cleanup } = makeTimeoutSignal(options.signal, options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS);
     try {
@@ -410,7 +415,7 @@ export const categorizeBatch = async (
     onProgress?: (current: number, total: number, msg: string, processedChunk: Transaction[]) => void,
     deps: CategorizeBatchDeps = {},
 ): Promise<Transaction[]> => {
-    if (!apiKey || transactions.length === 0) return transactions;
+    if (!hasAiSessionOrKey(apiKey) || transactions.length === 0) return transactions;
 
     const safeCategories = allowedCategories.length > 0
         ? allowedCategories
@@ -642,7 +647,7 @@ export const detectSubscriptionsAI = async (
     transactions: Transaction[],
     apiKey: string,
 ): Promise<RecurringItem[]> => {
-    if (!apiKey || transactions.length === 0) return [];
+    if (!hasAiSessionOrKey(apiKey) || transactions.length === 0) return [];
 
     const sample = transactions.slice(0, 200)
         .map(t => `${sanitizePromptText(t.date, 10)}: ${cleanMerchantName(t.payee || '')} (${promptCad(t.amount)})`)
@@ -710,7 +715,7 @@ export const getRealEstateAdvice = async (
     ctx: RealEstateContext,
     apiKey: string,
 ): Promise<RealEstateAdvice | null> => {
-    if (!apiKey) return null;
+    if (!hasAiSessionOrKey(apiKey)) return null;
 
     const userPrompt = `Tu es conseiller hypothécaire québécois expert.
 
@@ -793,7 +798,7 @@ export const getCoupleOptimizationStrategies = async (
     ctx: CoupleTaxContext,
     apiKey: string,
 ): Promise<CoupleOptimizationStrategy[]> => {
-    if (!apiKey) return [];
+    if (!hasAiSessionOrKey(apiKey)) return [];
 
     const profil = buildCoupleProfileLines(ctx);
 
@@ -901,7 +906,7 @@ export const getRebalanceJustifications = async (
     actions: RebalanceActionInput[],
     apiKey: string,
 ): Promise<RebalanceJustificationsResult> => {
-    if (!apiKey) return { forme: 'sans-cle' };
+    if (!hasAiSessionOrKey(apiKey)) return { forme: 'sans-cle' };
     if (actions.length === 0) return { forme: 'rien-a-justifier' };
 
     const userPrompt = buildRebalancePrompt(actions);
@@ -975,7 +980,7 @@ export class VisionReponseInvalideError extends Error {
 }
 
 export const analyzePayslip = async (file: File, apiKey: string): Promise<PayslipData> => {
-    if (!apiKey) throw new Error('Clé API Google Gemini manquante.');
+    if (!hasAiSessionOrKey(apiKey)) throw new Error('Session Google ou accès IA requis.');
 
     const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -1060,7 +1065,7 @@ export const normalizeExtractedTxns = (raw: ExtractedBankTxn[]): ExtractedBankTx
  * « aucune transaction reconnue », jamais d'exception silencieuse).
  */
 export const analyzeBankStatement = async (file: File, apiKey: string): Promise<ExtractedBankTxn[]> => {
-    if (!apiKey) throw new Error('Clé API Google Gemini manquante.');
+    if (!hasAiSessionOrKey(apiKey)) throw new Error('Session Google ou accès IA requis.');
 
     const base64 = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();

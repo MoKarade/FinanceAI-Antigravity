@@ -7,7 +7,7 @@
     { "name": "financial-integrity", "model": "opus", "priority": "critical", "role": "Justesse des calculs $ + intégrité des données monétaires (vs FISCAL_REFERENCE)." },
     { "name": "security-privacy", "model": "sonnet", "priority": "high", "role": "Failles d'accès / fuites / vie privée (Loi 25, RGPD)." },
     { "name": "code-reviewer", "model": "sonnet", "priority": "high", "role": "Correction / clarté / perf générale / couverture des tests." },
-    { "name": "ai-reviewer", "model": "sonnet", "priority": "normal", "role": "Robustesse des prompts / coût / fallback du SDK Anthropic." },
+    { "name": "ai-reviewer", "model": "sonnet", "priority": "normal", "role": "Robustesse des prompts / coût / fallback du client Gemini." },
     { "name": "documentation-manager", "model": "haiku", "priority": "low", "role": "Cohérence doc <-> code (Edit docs/ + .md)." },
     { "name": "projection-validator", "model": "opus", "priority": "critical", "role": "Conservation de l'argent / 12 invariants du moteur (systémique)." },
     { "name": "silent-failure-hunter", "model": "sonnet", "priority": "high", "role": "Erreurs avalées / fallback masquant un bug (transversal)." },

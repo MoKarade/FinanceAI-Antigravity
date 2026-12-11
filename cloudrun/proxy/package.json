@@ -1,12 +1,12 @@
 {
   "name": "financeai-proxy",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Relais same-origin /api/** de FinanceAI (Fintable, Yahoo) sur Cloud Run, sans dépendance.",
+  "description": "Relais same-origin /api/** et serveur MCP 2025-11-25 de FinanceAI sur Cloud Run (Node 24 ESM, mcp-core).",
   "type": "module",
   "main": "server.mjs",
   "engines": {
-    "node": ">=20.3"
+    "node": ">=24"
   },
   "scripts": {
     "start": "node server.mjs"

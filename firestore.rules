@@ -1,27 +1,98 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model — Database: financeai (ecosystem-hubperso)
+// ===============================================================
+//
+// Collection: /users/{userId}
+// Document ID: Firebase Auth UID (^[a-zA-Z0-9_-]+$, 1..128)
+// Fields:
+//   - uid: string (required, immutable, == userId == request.auth.uid)
+//   - email: string (required, 3..254, == request.auth.token.email)
+//   - displayName: string (optional, 0..120)
+//   - photoURL: string (optional, 0..500, '' or https://...)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// Collection: /workspaces/{userId}
+// Document ID: Firebase Auth UID (^[a-zA-Z0-9_-]+$, 1..128)
+// Fields:
+//   - ownerId: string (required, immutable, == userId == request.auth.uid)
+//   - schemaVersion: int (required, 1..100)
+//   - revisionId: string (required, 1..64, ^[a-zA-Z0-9_-]+$)
+//   - statePayload: map (required, <= 30 keys, no apiKeys/secrets; supports json_v1 chunked)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// Subcollection: /workspaces/{userId}/transactionMonths/{monthId}
+// Document ID: AAAA-MM (^[0-9]{4}-(0[1-9]|1[0-2])$)
+// Fields:
+//   - ownerId: string (required, immutable, == userId == request.auth.uid)
+//   - month: string (required, immutable, == monthId)
+//   - count: int (required, 0..5000)
+//   - jsonChunks: list<string> (required, 1..20 chunks, each <= 900000 chars)
+//   - revisionId: string (required, 1..64, ^[a-zA-Z0-9_-]+$)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// Subcollection: /workspaces/{userId}/conversations/{conversationId}
+// Document ID: ^[a-zA-Z0-9_-]+$ (1..128)
+// Fields:
+//   - ownerId: string (required, immutable, == userId == request.auth.uid)
+//   - title: string (required, 1..200)
+//   - messagesJson: string (required, <= 900000)
+//   - messageCount: int (required, 0..2000)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on write)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Filet de sécurité global : refus par défaut sur tous les chemins
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Primitives d'authentification et de validation Zero-Trust
-    function isSignedIn() {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
       return request.auth != null;
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isAuthenticated() && request.auth.token.email_verified == true;
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMonthId(monthId) {
+      return monthId is string && monthId.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidJsonChunk(chunk) {
+      return chunk is string && chunk.size() <= 900000;
     }
 
     function incoming() {
@@ -32,14 +103,15 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Validation stricte de l'entité UserProfile (#/entities/UserProfile)
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
         && data.uid is string
-        && data.uid.size() >= 1
-        && data.uid.size() <= 128
-        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.uid == userId
         && data.email is string
@@ -55,14 +127,33 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Validation stricte de l'entité FinancialWorkspace (#/entities/FinancialWorkspace)
+    function isValidStatePayload(payload) {
+      return payload is map
+        && payload.size() <= 30
+        && !('apiKeys' in payload)
+        && !('secret' in payload)
+        && !('secrets' in payload)
+        && !('privateKey' in payload)
+        && !('tokens' in payload)
+        && (
+          !('_packedFormat' in payload) ||
+          (payload._packedFormat == 'json_v1'
+            && payload.keys().hasAll(['_packedFormat', 'jsonChunks'])
+            && payload.keys().hasOnly(['_packedFormat', 'jsonChunks', 'transactionsSharded'])
+            && (!('transactionsSharded' in payload) || payload.transactionsSharded is bool)
+            && payload.jsonChunks is list
+            && payload.jsonChunks.size() >= 1
+            && payload.jsonChunks.size() <= 20
+            && isValidJsonChunk(payload.jsonChunks[0])
+            && isValidJsonChunk(payload.jsonChunks[payload.jsonChunks.size() - 1]))
+        );
+    }
+
     function isValidFinancialWorkspace(data, userId) {
       return data.keys().hasAll(['ownerId', 'schemaVersion', 'revisionId', 'statePayload', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'schemaVersion', 'revisionId', 'statePayload', 'createdAt', 'updatedAt'])
         && data.ownerId is string
-        && data.ownerId.size() >= 1
-        && data.ownerId.size() <= 128
-        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.ownerId == userId
         && data.schemaVersion is int
@@ -73,28 +164,12 @@ service cloud.firestore {
         && data.revisionId.size() <= 64
         && data.revisionId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.statePayload is map
-        && data.statePayload.size() <= 30
         && !('apiKeys' in data.statePayload)
+        && isValidStatePayload(data.statePayload)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    // Identifiant de mois de transactions : AAAA-MM (mois 01 à 12)
-    function isValidMonthId(monthId) {
-      return monthId is string && monthId.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
-    }
-
-    // Bloc JSON d'un mois : chaîne de 900 000 caractères au plus
-    function isValidJsonChunk(chunk) {
-      return chunk is string && chunk.size() <= 900000;
-    }
-
-    // Validation stricte d'un mois de transactions
-    // (workspaces/{userId}/transactionMonths/{monthId})
-    // Champs : ownerId (== uid == userId), month (== monthId), count (int 0..5000),
-    // jsonChunks (liste de 1 à 20 blocs ; le premier et le dernier sont vérifiés,
-    // les règles n'ayant pas de boucle — le plafond Firestore de 1 Mio borne le reste),
-    // revisionId (1..64, ^[a-zA-Z0-9_-]+$), updatedAt (timestamp).
     function isValidTransactionMonth(data, userId, monthId) {
       return data.keys().hasAll(['ownerId', 'month', 'count', 'jsonChunks', 'revisionId', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'month', 'count', 'jsonChunks', 'revisionId', 'updatedAt'])
@@ -118,11 +193,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Validation stricte d'une conversation de l'assistant Gemini
-    // (workspaces/{userId}/conversations/{conversationId})
-    // Champs : ownerId (== uid == userId), title (1..200), messagesJson (≤ 900 000),
-    // messageCount (int 0..2000), createdAt et updatedAt (timestamp).
-    // hasOnly interdit toute clé hors liste (aucune clé API ni secret possible).
     function isValidConversation(data, userId) {
       return data.keys().hasAll(['ownerId', 'title', 'messagesJson', 'messageCount', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'title', 'messagesJson', 'messageCount', 'createdAt', 'updatedAt'])
@@ -141,62 +211,61 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Collection des profils utilisateurs (isolation PII stricte par propriétaire)
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId);
       allow list: if false;
 
       allow create: if isOwner(userId)
-        && isValidId(userId)
+        && uidUnchanged()
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isOwner(userId)
-        && isValidId(userId)
+        && uidNotModified()
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
 
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId);
     }
 
-    // Collection des dossiers patrimoniaux synchronisés en temps réel
     match /workspaces/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId);
       allow list: if false;
 
       allow create: if isOwner(userId)
-        && isValidId(userId)
         && isValidFinancialWorkspace(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
       allow update: if isOwner(userId)
-        && isValidId(userId)
+        && isDocOwner()
         && isValidFinancialWorkspace(incoming(), userId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['schemaVersion', 'revisionId', 'statePayload', 'updatedAt']);
 
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isDocOwner();
 
-      // Sous-collection : un document par mois de transactions (AAAA-MM)
-      // list autorisé au propriétaire pour charger tous les mois de son dossier.
       match /transactionMonths/{monthId} {
-        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow get: if isOwner(userId) && isValidMonthId(monthId);
+        allow list: if isOwner(userId);
 
         allow create: if isOwner(userId)
-          && isValidId(userId)
           && isValidMonthId(monthId)
           && isValidTransactionMonth(incoming(), userId, monthId)
           && incoming().updatedAt == request.time;
 
         allow update: if isOwner(userId)
-          && isValidId(userId)
+          && isDocOwner()
           && isValidMonthId(monthId)
           && isValidTransactionMonth(incoming(), userId, monthId)
           && incoming().ownerId == existing().ownerId
@@ -204,22 +273,21 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'jsonChunks', 'revisionId', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(userId) && isValidMonthId(monthId);
+        allow delete: if isOwner(userId) && isDocOwner() && isValidMonthId(monthId);
       }
 
-      // Sous-collection : historique des conversations de l'assistant Gemini
       match /conversations/{conversationId} {
-        allow get, list: if isOwner(userId) && isValidId(userId);
+        allow get: if isOwner(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
 
         allow create: if isOwner(userId)
-          && isValidId(userId)
           && isValidId(conversationId)
           && isValidConversation(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
         allow update: if isOwner(userId)
-          && isValidId(userId)
+          && isDocOwner()
           && isValidId(conversationId)
           && isValidConversation(incoming(), userId)
           && incoming().ownerId == existing().ownerId
@@ -227,7 +295,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messagesJson', 'messageCount', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
+        allow delete: if isOwner(userId) && isDocOwner() && isValidId(conversationId);
       }
     }
   }

@@ -46,16 +46,3 @@ export function isAbortError(err: unknown): boolean {
         (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)))
     );
 }
-
-let cachedGenAiSdkPromise: Promise<typeof import('@google/genai')> | null = null;
-
-/** Charge `@google/genai` paresseusement une seule fois et instancie `GoogleGenAI`. */
-export async function createLazyGoogleGenAI(apiKey: string) {
-    const cleanKey = cleanGeminiApiKey(apiKey);
-    if (!cleanKey) {
-        throw new Error('Clé API Google Gemini manquante.');
-    }
-    cachedGenAiSdkPromise ??= import('@google/genai');
-    const { GoogleGenAI } = await cachedGenAiSdkPromise;
-    return new GoogleGenAI({ apiKey: cleanKey });
-}

@@ -96,6 +96,7 @@ const FORMES: ReadonlyArray<readonly [string, RegExp]> = [
     // Les numéros fictifs réservés (555-01xx) sont tolérés : ce sont les valeurs d'exemple qu'on veut voir.
     ['telephone', /(?<![\d.])\(?(?!\d{3}\)?[ .-]555[ .-]01)\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)/],
     ['code-postal-ca', /\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][ -]?\d[ABCEGHJ-NPRSTV-Z]\d\b/],
+    ['google-api-key', /AIzaSy[A-Za-z0-9_-]{33}/],
 ];
 
 export function trouverFormes(texte: string): Trouvaille[] {

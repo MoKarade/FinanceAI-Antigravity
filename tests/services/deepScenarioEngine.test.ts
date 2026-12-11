@@ -455,7 +455,7 @@ describe('collectLiveNewsAndFundamentals & anonymisation Gemini', () => {
             params,
             assets,
             fxRates: { USD: 1.38 },
-            apiKey: 'AIzaSySyntheticMockedGeminiKeyForTests9988',
+            apiKey: 'test-gemini-proxy-key',
             skipNetwork: false,
         });
 

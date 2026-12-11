@@ -106,6 +106,8 @@ describe('[DONNEES-PERSO-GARDE] la garde elle-même détecte (contrôle négatif
         expect(trouverFormes(`appel ${['418', '555', '9876'].join(' ')}`).map(t => t.categorie)).toContain('telephone');
         expect(trouverFormes(`exemple ${['866', '555', '0100'].join('-')}`)).toEqual([]);
         expect(trouverFormes(`code ${['G1R', '2B3'].join(' ')}`).map(t => t.categorie)).toContain('code-postal-ca');
+        const fakeGoogleKey = ['AIza', 'Sy', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456'].join('');
+        expect(trouverFormes(`apiKey: "${fakeGoogleKey}"`).map(t => t.categorie)).toContain('google-api-key');
     });
 
     it('un texte neutre ne déclenche rien', () => {

@@ -679,7 +679,8 @@ describe('valoriaAiClient — navigateur hybride (clé IndexedDB, /api/* local, 
   it('utilise chat() de services/gemini.ts quand apiKey est fournie (sans fuiter ACTIF_01..12)', async () => {
     const fetchMock = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
       const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
-      expect(target).toContain('generativelanguage.googleapis.com');
+      expect(target).toBe('/api/ai/generate');
+      expect(target).not.toContain('generativelanguage.googleapis.com');
       return new Response(
         JSON.stringify({
           candidates: [
@@ -734,7 +735,7 @@ describe('valoriaAiClient — navigateur hybride (clé IndexedDB, /api/* local, 
       'fetch',
       vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
         const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
-        if (target.includes('generativelanguage.googleapis.com')) {
+        if (target === '/api/ai/generate') {
           const bodyStr = String(init?.body ?? '');
           if (bodyStr.includes('catalyseurs boursiers')) return geminiJson('**RY.TO** : bilan solide en $ CAD.');
           if (bodyStr.includes('arbitrages')) {

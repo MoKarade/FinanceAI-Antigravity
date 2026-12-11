@@ -20,6 +20,7 @@ import {
     MAX_EMAIL_LENGTH,
 } from '../../services/firebase/workspaceSync';
 import {
+    firebaseConfig,
     handleFirestoreError,
     OperationType,
     type FirestoreErrorInfo,
@@ -34,7 +35,6 @@ import {
     verifyFirestoreConnectionDiagnostic,
     validateFirebaseConfiguration,
 } from '../../services/firebase/firestoreService';
-import firebaseAppletConfig from '../../firebase-applet-config.json';
 import { buildStarterState } from '../../utils/starterData';
 import { computeDossierRichness } from '../../services/dataRecovery';
 import { FirebaseAuthGate } from '../../components/auth/FirebaseAuthGate';
@@ -468,10 +468,10 @@ describe('Firestore Security Rules & Dirty Dozen Red Team Audit', () => {
         expect(parsed.authInfo).toBeDefined();
     });
 
-    it('initialise firestoreService depuis firebase-applet-config.json et exige une authentification sur chaque opération CRUD', async () => {
-        expect(firestoreService.config.projectId).toBe(firebaseAppletConfig.projectId);
+    it('initialise firestoreService depuis firebaseConfig (VITE_FIRESTORE_DB_ID) et exige une authentification sur chaque opération CRUD', async () => {
+        expect(firestoreService.config.projectId).toBe(firebaseConfig.projectId);
         expect(firestoreService.config.firestoreDatabaseId).toBe(
-            firebaseAppletConfig.firestoreDatabaseId,
+            firebaseConfig.firestoreDatabaseId,
         );
         expect(firestoreService.db).toBeDefined();
         expect(firestoreService.auth).toBeDefined();
@@ -527,8 +527,8 @@ describe('Firestore Security Rules & Dirty Dozen Red Team Audit', () => {
         expect(screen.queryByTestId('protected-dashboard')).not.toBeInTheDocument();
     });
 
-    it('exécute le diagnostic de connexion entre firestoreService et firebase-applet-config.json et journalise le résultat en console', async () => {
-        const validation = validateFirebaseConfiguration(firebaseAppletConfig);
+    it('exécute le diagnostic de connexion entre firestoreService et firebaseConfig et journalise le résultat en console', async () => {
+        const validation = validateFirebaseConfiguration(firebaseConfig);
         expect(validation.valid).toBe(true);
         expect(validation.missingOrInvalidFields).toEqual([]);
 
@@ -543,15 +543,15 @@ describe('Firestore Security Rules & Dirty Dozen Red Team Audit', () => {
                 },
             });
             expect(successReport.ok).toBe(true);
-            expect(successReport.projectId).toBe(firebaseAppletConfig.projectId);
-            expect(successReport.firestoreDatabaseId).toBe(firebaseAppletConfig.firestoreDatabaseId);
+            expect(successReport.projectId).toBe(firebaseConfig.projectId);
+            expect(successReport.firestoreDatabaseId).toBe(firebaseConfig.firestoreDatabaseId);
             expect(successReport.serviceAligned).toBe(true);
             expect(successReport.serverReachable).toBe(true);
             expect(infoSpy).toHaveBeenCalledWith(
                 expect.stringContaining('[FirestoreDiagnostic] Connexion vérifiée avec succès'),
                 expect.objectContaining({
-                    projectId: firebaseAppletConfig.projectId,
-                    firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId,
+                    projectId: firebaseConfig.projectId,
+                    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
                 }),
             );
 
@@ -566,8 +566,8 @@ describe('Firestore Security Rules & Dirty Dozen Red Team Audit', () => {
             expect(errorSpy).toHaveBeenCalledWith(
                 expect.stringContaining('[FirestoreDiagnostic] Échec de connexion au serveur Cloud Firestore'),
                 expect.objectContaining({
-                    projectId: firebaseAppletConfig.projectId,
-                    firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId,
+                    projectId: firebaseConfig.projectId,
+                    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
                 }),
             );
         } finally {
@@ -641,7 +641,8 @@ describe('Firestore Security Rules & Dirty Dozen Red Team Audit', () => {
     });
 
     it('extrait fidèlement l’horodatage Firestore (updatedAt) pour éviter qu’un document distant plus ancien n’écrase un état local plus récent', () => {
-        expect(firebaseAppletConfig.projectId).toBe('financeai-demo-public');
+        expect(firebaseConfig.projectId).toBeTruthy();
+        expect(firebaseConfig.firestoreDatabaseId).toBe('financeai');
         expect(
             extractRemoteTimestampMs({
                 updatedAt: { toMillis: () => 1_762_000_500_000 },

@@ -26,12 +26,11 @@ interface DepsImportReleve {
     budgetItems: AppState['budgetItems'];
     categorizationRules?: AppState['categorizationRules'];
     apiKeyGemini?: string;
-    apiKeyAnthropic?: string;
     setAppState: (patch: Partial<AppState>) => void;
 }
 
 export async function importerReleveManuel(rawData: string, deps: DepsImportReleve): Promise<void> {
-    const { transactions, budgetItems, apiKeyGemini, apiKeyAnthropic, setAppState } = deps;
+    const { transactions, budgetItems, apiKeyGemini, setAppState } = deps;
     const storeState = useFinanceStore.getState();
     const categorizationRules = deps.categorizationRules ?? storeState.categorizationRules ?? [];
     const result = parseBankCsv(rawData);
@@ -71,7 +70,7 @@ export async function importerReleveManuel(rawData: string, deps: DepsImportRele
 
     // Auto-catégorisation IA (choix Marc) : classe les NOUVELLES transactions restées
     // inconnues ou douteuses après les règles contextuelles. Lazy-import de gemini.ts.
-    const apiKey = apiKeyGemini ?? apiKeyAnthropic;
+    const apiKey = apiKeyGemini;
     const aiTargetSet = new Set(smart.remainingForAiIds);
     const toClassify = smart.transactions.filter((t) =>
         aiTargetSet.has(t.id) && !t.isDuplicate && !t.isTransfer && t.status !== 'manual',
