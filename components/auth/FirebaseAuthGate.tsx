@@ -31,9 +31,6 @@ import { isLocalMirrorCompacted } from '../../services/unlimitedStateStorage';
 import { BootLoader } from '../ui/PageLoader';
 import { Icon } from '../ui/Icon';
 import { showToast } from '../ui/Toast';
-import { useFinanceStore } from '../../store/useFinanceStore';
-import { hasMeaningfulData } from '../../utils/onboarding';
-import { isStarterTemplateState } from '../../utils/starterData';
 
 interface FirebaseAuthContextValue {
     user: FirebaseUser | null;
@@ -73,45 +70,41 @@ function isDevRuntime(): boolean {
     );
 }
 
-function isOfflineRuntime(): boolean {
-    return typeof navigator !== 'undefined' && navigator.onLine === false;
+function getExpectedOwnerUid(): string {
+    if (typeof import.meta === 'undefined') return '';
+    return (import.meta.env?.VITE_OWNER_UID ?? '').trim();
 }
 
-function isOfflineAccessPermitted(): boolean {
-    return isOfflineRuntime() || isDevRuntime() || isLocalhostOrigin();
+function getUnauthorizedReason(candidate: FirebaseUser | null): string | null {
+    if (!candidate) return null;
+    if (candidate.emailVerified === false) {
+        return 'Adresse courriel Google non vérifiée. Accès refusé.';
+    }
+    const expectedUid = getExpectedOwnerUid();
+    if (expectedUid && candidate.uid !== expectedUid) {
+        return 'Accès refusé : ce compte Google n’est pas autorisé pour cet espace.';
+    }
+    return null;
 }
 
 function isBootSyncBypassed(isTestEnv: boolean, forceAuthGate: boolean): boolean {
     if (isTestEnv || forceAuthGate) return true;
-    const isLocalOrDev = isDevRuntime() || isLocalhostOrigin();
+    if (!isDevRuntime() || !isLocalhostOrigin()) {
+        return false;
+    }
     if (
-        isLocalOrDev &&
         typeof import.meta !== 'undefined' &&
         import.meta.env?.VITE_AUDIT_HORS_RESEAU === '1'
     ) {
         return true;
     }
     try {
-        if (
-            isOfflineAccessPermitted() &&
-            typeof sessionStorage !== 'undefined' &&
-            sessionStorage.getItem('financeai:offline_bypass') === '1'
-        ) {
-            return true;
-        }
-    } catch {
-        /* sessionStorage inaccessible */
-    }
-    try {
-        if (isLocalOrDev && typeof window !== 'undefined' && window.location?.search) {
+        if (typeof window !== 'undefined' && window.location?.search) {
             const params = new URLSearchParams(window.location.search);
             if (params.has('nogate') || params.has('skipgate')) return true;
         }
     } catch {
         /* URL inaccessible */
-    }
-    if (isOfflineRuntime()) {
-        return true;
     }
     return false;
 }
@@ -159,40 +152,13 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
     const [requireGateScreen, setRequireGateScreen] = useState<boolean>(forceAuthGate);
     const [idbReady, setIdbReady] = useState<boolean>(() => isTestEnv || !needsBlockingIdbHydration());
     const [syncBootTimedOut, setSyncBootTimedOut] = useState<boolean>(false);
-    const [isOfflineState, setIsOfflineState] = useState<boolean>(() => isOfflineRuntime());
     const bootSyncBypassed = isBootSyncBypassed(isTestEnv, forceAuthGate);
     const userRef = React.useRef<FirebaseUser | null>(user);
     userRef.current = user;
     const userUid = user?.uid ?? null;
     const hasBootedAppRef = React.useRef<boolean>(false);
-
-    useEffect(() => {
-        if (typeof window === 'undefined') return;
-        const syncOnline = () => setIsOfflineState(isOfflineRuntime());
-        window.addEventListener('online', syncOnline);
-        window.addEventListener('offline', syncOnline);
-        return () => {
-            window.removeEventListener('online', syncOnline);
-            window.removeEventListener('offline', syncOnline);
-        };
-    }, []);
-
-    const storeConfig = useFinanceStore((s) => s.config);
-    const storeAssets = useFinanceStore((s) => s.assets);
-    const storeTransactions = useFinanceStore((s) => s.transactions);
-    const storeBudgetItems = useFinanceStore((s) => s.budgetItems);
-    const storeRealEstateGoals = useFinanceStore((s) => s.realEstateGoals);
-    const hasLocalRealData = React.useMemo(() => {
-        const snapshot = {
-            config: storeConfig,
-            assets: storeAssets,
-            transactions: storeTransactions,
-            budgetItems: storeBudgetItems,
-            realEstateGoals: storeRealEstateGoals,
-        };
-        return hasMeaningfulData(snapshot) && !isStarterTemplateState(snapshot);
-    }, [storeConfig, storeAssets, storeTransactions, storeBudgetItems, storeRealEstateGoals]);
-    const allowOfflineButton = !forceAuthGate && (isOfflineState || isDevRuntime() || isLocalhostOrigin());
+    const preservedErrorRef = React.useRef<string | null>(null);
+    const allowOfflineButton = false;
 
     useEffect(() => subscribeFirebaseSyncStatus(setSyncStatus), []);
 
@@ -245,6 +211,16 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
             void getRedirectResult(auth)
                 .then((result) => {
                     if (result?.user) {
+                        const unauthorizedReason = getUnauthorizedReason(result.user);
+                        if (unauthorizedReason) {
+                            preservedErrorRef.current = unauthorizedReason;
+                            hasBootedAppRef.current = false;
+                            setUser(null);
+                            setRequireGateScreen(true);
+                            setAuthError(unauthorizedReason);
+                            void signOut(auth).catch(() => {});
+                            return;
+                        }
                         void pullWorkspaceFromFirestoreNow(result.user);
                     }
                 })
@@ -256,21 +232,33 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
         const unsubscribeAuth = onAuthStateChanged(
             auth,
             (nextUser) => {
+                const unauthorizedReason = nextUser ? getUnauthorizedReason(nextUser) : null;
+                if (nextUser && unauthorizedReason) {
+                    preservedErrorRef.current = unauthorizedReason;
+                    hasBootedAppRef.current = false;
+                    setUser(null);
+                    setRequireGateScreen(true);
+                    setAuthError(unauthorizedReason);
+                    setAuthReady(true);
+                    void signOut(auth).catch(() => {});
+                    return;
+                }
                 setUser(nextUser);
                 if (nextUser) {
+                    preservedErrorRef.current = null;
                     setRequireGateScreen(false);
+                    setAuthError(null);
                 } else {
-                    void recoverOrEnsureInitialWorkspace(false);
-                    const bypassOffline =
-                        isOfflineAccessPermitted() &&
-                        typeof sessionStorage !== 'undefined' &&
-                        sessionStorage.getItem('financeai:offline_bypass') === '1';
-                    if (!bypassOffline) {
-                        setRequireGateScreen(true);
+                    hasBootedAppRef.current = false;
+                    setRequireGateScreen(true);
+                    if (preservedErrorRef.current) {
+                        setAuthError(preservedErrorRef.current);
+                        preservedErrorRef.current = null;
+                    } else {
+                        setAuthError(null);
                     }
                 }
                 setAuthReady(true);
-                setAuthError(null);
             },
             (err) => {
                 setAuthError(
@@ -290,7 +278,7 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
     useEffect(() => {
         if (isTestEnv || !authReady || !userUid || !idbReady) return;
         const activeUser = userRef.current;
-        if (!activeUser) return;
+        if (!activeUser || getUnauthorizedReason(activeUser)) return;
 
         void upsertUserProfile(activeUser).catch(() => {
             // Déjà journalisé par handleFirestoreError
@@ -304,9 +292,20 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
 
     const signInWithGoogle = useCallback(async () => {
         setIsSigningIn(true);
+        preservedErrorRef.current = null;
         setAuthError(null);
         try {
             const credential = await signInWithPopup(auth, googleProvider);
+            const unauthorizedReason = getUnauthorizedReason(credential.user);
+            if (unauthorizedReason) {
+                preservedErrorRef.current = unauthorizedReason;
+                hasBootedAppRef.current = false;
+                setUser(null);
+                setRequireGateScreen(true);
+                setAuthError(unauthorizedReason);
+                await signOut(auth).catch(() => {});
+                return;
+            }
             setUser(credential.user);
             setRequireGateScreen(false);
             const firestoreRestored = await pullWorkspaceFromFirestoreNow(credential.user);
@@ -405,7 +404,8 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
         !requireGateScreen &&
         (!authReady || (user !== null && !syncStatus.initialSyncSettled));
     const isBootHydrating = !hasBootedAppRef.current && (waitingForIdb || waitingForCloudSync);
-    if (!isTestEnv && !requireGateScreen && !isBootHydrating) {
+    const unauthorizedUserReason = getUnauthorizedReason(user);
+    if (!isTestEnv && authReady && user && !unauthorizedUserReason && !requireGateScreen && !isBootHydrating) {
         hasBootedAppRef.current = true;
     }
 
@@ -417,7 +417,25 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
         );
     }
 
-    if (!user && requireGateScreen) {
+    if (!authReady) {
+        return (
+            <FirebaseAuthContext.Provider value={contextValue}>
+                <main
+                    data-testid="firebase-boot-hydrating"
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Chargement de votre patrimoine"
+                    className="min-h-screen bg-fond text-ink-100 px-4 sm:px-8 py-8"
+                >
+                    <div className="max-w-[1440px] mx-auto">
+                        <BootLoader />
+                    </div>
+                </main>
+            </FirebaseAuthContext.Provider>
+        );
+    }
+
+    if (!user || requireGateScreen || unauthorizedUserReason) {
         return (
             <FirebaseAuthContext.Provider value={contextValue}>
                 <main
@@ -523,21 +541,9 @@ export const FirebaseAuthGate: React.FC<FirebaseAuthGateProps> = ({
 
                             {allowOfflineButton && (
                                 <div className="space-y-2 pt-1">
-                                    {hasLocalRealData && (
-                                        <p
-                                            role="note"
-                                            className="rounded-xl border border-alerte-texte/30 bg-alerte-fond px-3.5 py-2.5 text-xs text-alerte-texte leading-relaxed"
-                                        >
-                                            Attention : des données personnelles sont déjà enregistrées sur cet appareil. Sans connexion Google, elles s&apos;ouvrent sans verrou de compte.
-                                        </p>
-                                    )}
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            if (typeof sessionStorage !== 'undefined') {
-                                                sessionStorage.setItem('financeai:offline_bypass', '1');
-                                            }
-                                            void recoverOrEnsureInitialWorkspace(false);
                                             setRequireGateScreen(false);
                                         }}
                                         className="touch-target w-full min-h-11 py-2.5 px-5 rounded-full bg-fond border border-bordure text-xs font-semibold text-ink-300 hover:text-ink-50 hover:bg-surface-douce transition-colors focus-ring"

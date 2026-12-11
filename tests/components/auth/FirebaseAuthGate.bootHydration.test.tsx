@@ -186,6 +186,11 @@ describe('FirebaseAuthGate — attente propre de la synchronisation avant premie
         expect(screen.queryByTestId('child-app')).toBeNull();
 
         act(() => {
+            mocks.emitAuth({ uid: 'user-fictif-1', emailVerified: true } as FirebaseUser);
+        });
+        expect(screen.getByTestId('firebase-boot-hydrating')).toBeInTheDocument();
+
+        act(() => {
             vi.advanceTimersByTime(2200);
         });
 
@@ -193,7 +198,7 @@ describe('FirebaseAuthGate — attente propre de la synchronisation avant premie
         expect(screen.getByTestId('child-app')).toHaveTextContent('OK');
     });
 
-    it('contourne l’attente Cloud immédiatement lorsque financeai:offline_bypass vaut 1 en local', () => {
+    it('ignore financeai:offline_bypass en production et impose le portail Google', () => {
         sessionStorage.setItem('financeai:offline_bypass', '1');
 
         render(
@@ -202,8 +207,16 @@ describe('FirebaseAuthGate — attente propre de la synchronisation avant premie
             </FirebaseAuthGate>,
         );
 
-        expect(screen.queryByTestId('firebase-boot-hydrating')).toBeNull();
-        expect(screen.getByTestId('child-app')).toHaveTextContent('Direct');
+        expect(screen.getByTestId('firebase-boot-hydrating')).toBeInTheDocument();
+        expect(screen.queryByTestId('child-app')).toBeNull();
+
+        act(() => {
+            mocks.emitAuth(null);
+        });
+
+        expect(screen.getByTestId('firebase-auth-gate')).toBeInTheDocument();
+        expect(screen.queryByTestId('child-app')).toBeNull();
+        expect(screen.queryByRole('button', { name: /dossier local/i })).toBeNull();
     });
 
     it('ignore ?nogate=1 et masque l’accès hors ligne sur un domaine de production en ligne', () => {
@@ -232,7 +245,8 @@ describe('FirebaseAuthGate — attente propre de la synchronisation avant premie
         }
     });
 
-    it('affiche un avertissement clair sur l’accès local lorsque de vraies données sont présentes', () => {
+    it('verrouille l’accès local même lorsque de vraies données sont présentes et rejette un compte non propriétaire ou non vérifié', () => {
+        vi.stubEnv('VITE_OWNER_UID', 'owner-uid-123');
         useFinanceStore.setState({
             initialBalances: { 'Chèque': 42_000 },
             assets: [
@@ -259,8 +273,24 @@ describe('FirebaseAuthGate — attente propre de la synchronisation avant premie
             mocks.emitAuth(null);
         });
         expect(screen.getByTestId('firebase-auth-gate')).toBeInTheDocument();
-        expect(screen.getByRole('note')).toHaveTextContent(/données personnelles/i);
-        expect(screen.getByRole('button', { name: /dossier local/i })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /dossier local/i })).toBeNull();
+        expect(screen.queryByTestId('child-app')).toBeNull();
+
+        // Compte non propriétaire
+        act(() => {
+            mocks.emitAuth({ uid: 'intrus-uid', emailVerified: true } as FirebaseUser);
+        });
+        expect(screen.getByTestId('firebase-auth-gate')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent(/pas autorisé/i);
+        expect(screen.queryByTestId('child-app')).toBeNull();
+
+        // Courriel non vérifié
+        act(() => {
+            mocks.emitAuth({ uid: 'owner-uid-123', emailVerified: false } as FirebaseUser);
+        });
+        expect(screen.getByTestId('firebase-auth-gate')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent(/non vérifiée/i);
+        expect(screen.queryByTestId('child-app')).toBeNull();
     });
 
     it('ne démonte JAMAIS l’application déjà montée lors d’un renouvellement de jeton ou d’une resync Firestore', () => {
